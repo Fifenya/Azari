@@ -1,0 +1,24 @@
+plugins { id 'java' }
+
+repositories {
+    maven { url 'https://raw.githubusercontent.com/Zelaux/MindustryRepo/master/repository' }
+    maven { url 'https://jitpack.io' }
+    mavenCentral { content { includeGroup 'at.yawk.lz4'; includeGroup 'org.lz4' } }
+}
+
+dependencies { compileOnly 'com.github.Anuken:Mindustry:v160' }
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+sourceSets.main.java.srcDirs = ['src']
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+jar {
+    archiveFileName = 'Azari.jar'
+    from 'mod.json'
+    from 'icon.png'
+    from 'assets'
+}
