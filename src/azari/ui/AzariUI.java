@@ -27,6 +27,7 @@ public class AzariUI {
     private final KeyBind menuKey = KeyBind.add("azari_menu", KeyCode.k, "azari");
     private BaseDialog dialog;
     private ChatPanel chat;
+    private AiDialog aiDialog;
     /** Версия, уведомление о которой игрок закрыл крестиком. */
     private String dismissed = "";
 
@@ -39,6 +40,7 @@ public class AzariUI {
             ui.settings.addCategory("Azari", Icon.units, t -> {
                 t.checkPref("azari-autocheck", true);
                 t.checkPref("azari-talk", true);
+                t.button("@azari.ai.title", Icon.chat, this::showAi).width(300f).height(50f).padTop(10f).row();
                 t.button("@azari.open", Icon.units, this::show).width(300f).height(50f).padTop(10f).row();
             });
             mod.updater.listener = this::updateFinished;
@@ -102,6 +104,12 @@ public class AzariUI {
         dialog.show();
     }
 
+    public void showAi() {
+        if (AzariMod.stopped) return;
+        if (aiDialog == null) aiDialog = new AiDialog(mod.talker.llm);
+        aiDialog.show();
+    }
+
     private void rebuild() {
         dialog.cont.clear();
         dialog.cont.pane(t -> {
@@ -127,6 +135,8 @@ public class AzariUI {
                     else if (!ai.askFollow()) ui.showInfoFade("@azari.say.tooTired.button");
                 }).checked(b -> mod.ai() != null && mod.ai().following());
             }).row();
+
+            t.button("@azari.ai.title", Icon.chat, this::showAi).height(46f).row();
 
             t.add("@azari.skills").color(Pal.accent).padTop(10f).row();
             for (Skill s : Skill.values()) {
@@ -163,6 +173,7 @@ public class AzariUI {
             t.button("@azari.reset", Icon.trash, () -> ui.showConfirm("@azari.reset", "@azari.reset.confirm", () -> {
                 mod.progress.reset();
                 mod.talker.forget();
+                mod.talker.llm.forget();
                 rebuild();
             })).height(46f).padTop(14f).row();
         }).growY().scrollX(false);

@@ -111,6 +111,7 @@ public class AzariMod extends Mod {
             spawnDelay = 60f;
             companion = null;
             talker.reset();
+            talker.llm.forget();
         });
         Events.on(BlockBuildEndEvent.class, e -> {
             if (stopped || headless || player == null || e.unit == null || e.unit != player.unit() || e.tile.block() == null) return;

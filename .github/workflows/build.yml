@@ -17,9 +17,10 @@ jobs:
       - name: Neural net test
         run: |
           mkdir -p /tmp/bt
-          javac -encoding UTF-8 -d /tmp/bt src/azari/ai/Brain.java src/azari/chat/Intents.java test/*.java
+          javac -encoding UTF-8 -d /tmp/bt src/azari/ai/Brain.java src/azari/chat/Intents.java src/azari/chat/Phrases.java test/*.java
           java -cp /tmp/bt BrainTest
           java -cp /tmp/bt IntentsTest
+          java -cp /tmp/bt PhrasesTest
       - run: gradle jar --no-daemon
       - uses: android-actions/setup-android@v3
         with:
@@ -40,4 +41,4 @@ jobs:
           if [ "v$VERSION" != "$GITHUB_REF_NAME" ]; then
             echo "Tag $GITHUB_REF_NAME does not match mod.json version $VERSION"; exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" build/libs/Azari.jar --title "Azari $VERSION" --generate-notes
+          gh release create "$GITHUB_REF_NAME" build/libs/Azari.jar --title "Azari $VERSION [v160]" --generate-notes

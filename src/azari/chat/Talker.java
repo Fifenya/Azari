@@ -28,6 +28,9 @@ public class Talker {
 
     private final AzariMod mod;
     private final ObjectMap<String, String> taught = new ObjectMap<>();
+    public final LLM llm = new LLM();
+    private final Phrases phrases = loadPhrases();
+    private long lastAsked;
     private float cooldown, watchTime;
     private String lastHeard = "";
     private long lastHeardAt;
@@ -97,10 +100,56 @@ public class Talker {
 
     /** Случайный вариант фразы из перевода; варианты разделены знаком |. */
     public String line(String id, Object... args) {
-        String[] variants = Core.bundle.get("azari.say." + id).split("\\|");
-        String text = variants[Mathf.random(variants.length - 1)];
+        // по-русски — большой набор из файла, на других языках — короткий из перевода
+        String text = Core.settings.getString("locale", "default").startsWith("ru") || (Core.settings.getString("locale", "default").equals("default") && java.util.Locale.getDefault().getLanguage().equals("ru"))
+                ? phrases.random(id) : null;
+        if (text == null) {
+            String[] variants = Core.bundle.get("azari.say." + id).split("\\|");
+            text = variants[Mathf.random(variants.length - 1)];
+        }
         for (int i = 0; i < args.length; i++) text = text.replace("{" + i + "}", String.valueOf(args[i]));
         return text;
+    }
+
+    private static Phrases loadPhrases() {
+        try (var in = Talker.class.getResourceAsStream("/phrases/ru.txt")) {
+            return new Phrases(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            arc.util.Log.err("[Azari] phrases", e);
+            return new Phrases("");
+        }
+    }
+
+    /** Ответ на реплику игрока: от ИИ, если он настроен, иначе заготовленный. */
+    private void answer(String text, Player from, String scripted) {
+        if (!llm.ready() || llm.busy || Time.timeSinceMillis(lastAsked) < 3000) {
+            reply(scripted);
+            return;
+        }
+        lastAsked = Time.millis();
+        String name = from != null ? Strings.stripColors(from.name) : Core.settings.getString("name", "");
+        llm.ask(prompt(scripted), (name.isEmpty() ? "" : name + ": ") + text,
+                said -> {
+                    if (!AzariMod.stopped && state.isGame()) say(said);
+                },
+                error -> {
+                    if (!AzariMod.stopped && state.isGame()) say(scripted);
+                });
+    }
+
+    /** Кто такая Азари и что она сейчас видит. */
+    private String prompt(String scripted) {
+        AzariAI ai = mod.ai();
+        var scan = mod.scanner;
+        var core = mod.team().core();
+        StringBuilder items = new StringBuilder();
+        if (core != null) content.items().each(i -> {
+            if (core.items.get(i) > 0) items.append(i.localizedName).append(' ').append(core.items.get(i)).append(", ");
+        });
+        return Core.bundle.format("azari.ai.system",
+                ai == null ? "?" : ai.describe(), ai == null ? 100 : (int) (ai.mind.energy * 100), mod.progress.level(),
+                scan.stalled.size, scan.emptyTurrets.size, scan.damaged.size, scan.enemies, state.wave,
+                items.length() == 0 ? "-" : items.toString(), scripted);
     }
 
     public void say(String text) {
@@ -148,29 +197,29 @@ public class Talker {
                 save();
                 reply(line("learned"));
             }
-            case follow -> reply(!owner ? line("notYou") : ai.askFollow() ? line("follow") : line("tooTired"));
+            case follow -> answer(text, from, !owner ? line("notYou") : ai.askFollow() ? line("follow") : line("tooTired"));
             case free -> {
                 if (!owner) return;
                 ai.release();
-                reply(line("free"));
+                answer(text, from, line("free"));
             }
-            case doing -> reply(line("doing", ai.describe()));
-            case where -> reply(line("where", mod.companion.tileX(), mod.companion.tileY()));
-            case see -> reply(line("see", mod.scanner.stalled.size, mod.scanner.emptyTurrets.size, mod.scanner.damaged.size, mod.scanner.enemies));
-            case howAreYou -> reply(line(ai.mind.energy < 0.3f ? "tired" : ai.mind.curiosity > 0.8f ? "curious" : "fine"));
-            case level -> reply(line("level", mod.progress.level(), mod.progress.points()));
-            case who -> reply(line("who"));
-            case thanks -> reply(line("welcome"));
+            case doing -> answer(text, from, line("doing", ai.describe()));
+            case where -> answer(text, from, line("where", mod.companion.tileX(), mod.companion.tileY()));
+            case see -> answer(text, from, line("see", mod.scanner.stalled.size, mod.scanner.emptyTurrets.size, mod.scanner.damaged.size, mod.scanner.enemies));
+            case howAreYou -> answer(text, from, line(ai.mind.energy < 0.3f ? "tired" : ai.mind.curiosity > 0.8f ? "curious" : "fine"));
+            case level -> answer(text, from, line("level", mod.progress.level(), mod.progress.points()));
+            case who -> answer(text, from, line("who"));
+            case thanks -> answer(text, from, line("welcome"));
             case praise, scold -> {
                 if (!owner) return;
                 boolean good = Intents.match(text) == Intents.Intent.praise;
                 if (ai.task != Task.follow) for (int i = 0; i < 4; i++) mod.teach(ai.task, good ? 1f : 0f, 1f);
-                reply(line(good ? "praised" : "scolded"));
+                answer(text, from, line(good ? "praised" : "scolded"));
             }
-            case help -> reply(line("help"));
-            case bye -> reply(line("bye"));
-            case greet -> reply(line("greet"));
-            default -> reply(line("unknown"));
+            case help -> answer(text, from, line("help"));
+            case bye -> answer(text, from, line("bye"));
+            case greet -> answer(text, from, line("greet"));
+            default -> answer(text, from, line("unknown"));
         }
     }
 
