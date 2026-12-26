@@ -152,6 +152,12 @@ public class Talker {
                 items.length() == 0 ? "-" : items.toString(), scripted);
     }
 
+    /** Сообщение по делу: проблема или собственная стройка. Паузу болтовни не ждёт. */
+    public void report(String id, Object... args) {
+        if (AzariMod.stopped || mod.companion == null || !state.isGame() || !Core.settings.getBool("azari-talk", true)) return;
+        say(line(id, args));
+    }
+
     public void say(String text) {
         cooldown = QUIET;
         bubble = text;
@@ -203,6 +209,17 @@ public class Talker {
                 ai.release();
                 answer(text, from, line("free"));
             }
+            case build -> {
+                if (!owner) return;
+                Core.settings.put("azari-build", true);
+                answer(text, from, ai.startProject(mod) ? line("willBuild") : line("cantBuild"));
+            }
+            case stopBuild -> {
+                if (!owner) return;
+                Core.settings.put("azari-build", false);
+                ai.stopProject();
+                answer(text, from, line("noBuild"));
+            }
             case doing -> answer(text, from, line("doing", ai.describe()));
             case where -> answer(text, from, line("where", mod.companion.tileX(), mod.companion.tileY()));
             case see -> answer(text, from, line("see", mod.scanner.stalled.size, mod.scanner.emptyTurrets.size, mod.scanner.damaged.size, mod.scanner.enemies));
@@ -213,7 +230,8 @@ public class Talker {
             case praise, scold -> {
                 if (!owner) return;
                 boolean good = Intents.match(text) == Intents.Intent.praise;
-                if (ai.task != Task.follow) for (int i = 0; i < 4; i++) mod.teach(ai.task, good ? 1f : 0f, 1f);
+                Task rated = ai.task != Task.follow ? ai.task : ai.lastReport;
+                if (rated != null) for (int i = 0; i < 4; i++) mod.teach(rated, good ? 1f : 0f, 1f);
                 answer(text, from, line(good ? "praised" : "scolded"));
             }
             case help -> answer(text, from, line("help"));

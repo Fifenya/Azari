@@ -40,6 +40,7 @@ public class AzariUI {
             ui.settings.addCategory("Azari", Icon.units, t -> {
                 t.checkPref("azari-autocheck", true);
                 t.checkPref("azari-talk", true);
+                t.checkPref("azari-build", true);
                 t.button("@azari.ai.title", Icon.chat, this::showAi).width(300f).height(50f).padTop(10f).row();
                 t.button("@azari.open", Icon.units, this::show).width(300f).height(50f).padTop(10f).row();
             });

@@ -44,9 +44,8 @@ public class AzariMod extends Mod {
     public Talker talker;
     public Unit companion;
 
-    private float window, passive, spawnDelay, saveTime, toastCooldown;
+    private float window, passive, spawnDelay, saveTime;
     private float[] features;
-    private Task lastAdvised;
     private int lastLevel;
 
     @Override
@@ -121,7 +120,9 @@ public class AzariMod extends Mod {
         Events.on(BlockBuildBeginEvent.class, e -> {
             if (stopped || !e.breaking || headless || player == null || e.unit == null || e.unit != player.unit()) return;
             var block = e.tile.build instanceof mindustry.world.blocks.ConstructBlock.ConstructBuild c ? c.current : e.tile.block();
-            talker.sawBuild(block, e.tile.worldx(), e.tile.worldy(), true);
+            AzariAI ai = ai();
+            if (ai != null && ai.builder.mine.contains(e.tile.pos())) ai.removedByPlayer(e.tile.pos());
+            else talker.sawBuild(block, e.tile.worldx(), e.tile.worldy(), true);
         });
         Events.on(StateChangeEvent.class, e -> {
             if (!stopped) progress.save();
@@ -167,7 +168,6 @@ public class AzariMod extends Mod {
             saveTime = 0f;
             progress.save();
         }
-        toastCooldown -= Time.delta;
     }
 
     private void keepCompanion() {
@@ -206,14 +206,9 @@ public class AzariMod extends Mod {
         progress.brain.learn(observer.features(team(), scanner), target, weight);
     }
 
-    /** Азари заметил проблему и говорит о ней, не слишком часто. */
-    public void noticed(Building b, Task task) {
-        lastAdvised = task;
+    /** За замеченную проблему немного опыта. */
+    public void noticed(Building b) {
         gain(1);
-        if (headless || toastCooldown > 0f) return;
-        toastCooldown = 1200f;
-        String key = task == Task.production ? "azari.alert.production" : b.damaged() ? "azari.alert.damaged" : "azari.alert.ammo";
-        ui.toast(Core.bundle.format(key, b.block.localizedName, b.tileX(), b.tileY()));
     }
 
     /** Имя над головой, как у игрока, и последняя реплика. */
@@ -239,20 +234,12 @@ public class AzariMod extends Mod {
         AzariAI ai = ai();
         if (stopped || ai == null || !state.isGame()) return;
         drawName();
-        if (ai.task != Task.production && ai.task != Task.defense) return;
-
-        // уровень «надзора» задаёт, сколько проблем обводить сразу
-        int level = progress.of(ai.task == Task.production ? Skill.eyesProduction : Skill.eyesDefense);
-        var list = ai.task == Task.production ? scanner.stalled : scanner.emptyTurrets.any() ? scanner.emptyTurrets : scanner.damaged;
-        Color color = ai.task == Task.production ? Pal.accent : Pal.remove;
-
+        // обводит то, о чём только что сообщила
         Draw.z(Layer.overlayUI);
-        for (int i = 0; i < Math.min(level * 2 - 1 + (level == 3 ? 1 : 0), list.size); i++) {
-            Building b = list.get(i);
-            if (!b.isValid()) continue;
-            Lines.stroke(1.5f, color);
+        ai.eachReported(b -> {
+            Lines.stroke(1.5f, b.damaged() ? Pal.remove : Pal.accent);
             Lines.square(b.x, b.y, b.hitSize() / 2f + 2f + arc.math.Mathf.absin(6f, 2f), 45f);
-        }
+        });
         Draw.reset();
     }
 }

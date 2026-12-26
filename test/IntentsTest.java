@@ -13,6 +13,8 @@ public class IntentsTest {
         check("запомни: любимый блок = дуо", Intent.teach);
         check("Azari what do you see", Intent.see);
         check("построю тут стену", Intent.unknown);
+        check("построй что-нибудь", Intent.build);
+        check("не строй", Intent.stopBuild);
         String[] lesson = Intents.lesson("Азари, запомни: Любимый блок? = дуо!");
         if (lesson == null || !lesson[0].equals("любимый блок") || !lesson[1].equals("дуо!")) throw new AssertionError("lesson");
         if (Intents.mentions("лазарит")) throw new AssertionError("name inside a word");

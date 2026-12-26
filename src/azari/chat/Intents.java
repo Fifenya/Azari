@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /** Разбор сообщений игрока по ключевым словам. Не зависит от игры. */
 public class Intents {
     public enum Intent {
-        teach, follow, free, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
+        teach, follow, free, build, stopBuild, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
     }
 
     /** «запомни: вопрос = ответ» */
@@ -36,6 +36,8 @@ public class Intents {
         if (lesson(text) != null) return Intent.teach;
         String s = " " + normalize(text) + " ";
         if (has(s, "не ходи за", "свободна", "отдыхай", "гуляй", "отстань", "dont follow", "don t follow", "stop following", "you are free")) return Intent.free;
+        if (has(s, "не строй", "хватит строить", "stop building", "don t build", "dont build")) return Intent.stopBuild;
+        if (has(s, " построй", " построить можешь", " строй ", "build something", " build a ")) return Intent.build;
         if (has(s, "за мной", "иди сюда", "ко мне", "рядом будь", "follow me", "come here", "come with")) return Intent.follow;
         if (has(s, "что делаешь", "чем занята", "чем занимаешься", "what are you doing", "what you doing")) return Intent.doing;
         if (has(s, " где ты", " ты где", "where are you", "where r u")) return Intent.where;
