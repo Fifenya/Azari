@@ -5,10 +5,14 @@ import arc.Events;
 import arc.graphics.Color;
 import arc.graphics.g2d.Draw;
 import arc.graphics.g2d.Lines;
+import arc.graphics.g2d.Font;
+import arc.util.Align;
+import mindustry.ui.Fonts;
 import arc.util.Time;
 import azari.ai.AzariAI;
 import azari.ai.Observer;
 import azari.ai.Scanner;
+import azari.chat.Talker;
 import azari.ui.AzariUI;
 import azari.update.Updater;
 import mindustry.entities.bullet.BasicBulletType;
@@ -37,8 +41,7 @@ public class AzariMod extends Mod {
     public final Scanner scanner = new Scanner();
     public Updater updater;
     public AzariUI ui;
-    /** Приказ «держись рядом». */
-    public boolean stayClose;
+    public Talker talker;
     public Unit companion;
 
     private float window, passive, spawnDelay, saveTime, toastCooldown;
@@ -98,6 +101,7 @@ public class AzariMod extends Mod {
         lastLevel = progress.level();
         String version = mods.getMod(AzariMod.class).meta.version;
         updater = new Updater(version);
+        talker = new Talker(this);
         if (!headless) ui = new AzariUI(this);
 
         Events.on(WorldLoadEvent.class, e -> {
@@ -106,11 +110,17 @@ public class AzariMod extends Mod {
             window = 0f;
             spawnDelay = 60f;
             companion = null;
-            stayClose = false;
+            talker.reset();
         });
         Events.on(BlockBuildEndEvent.class, e -> {
-            if (stopped || e.breaking || headless || player == null || e.unit == null || e.unit != player.unit() || e.tile.block() == null) return;
-            observer.built(e.tile.block());
+            if (stopped || headless || player == null || e.unit == null || e.unit != player.unit() || e.tile.block() == null) return;
+            if (!e.breaking) observer.built(e.tile.block());
+            if (!e.breaking) talker.sawBuild(e.tile.block(), e.tile.worldx(), e.tile.worldy(), false);
+        });
+        Events.on(BlockBuildBeginEvent.class, e -> {
+            if (stopped || !e.breaking || headless || player == null || e.unit == null || e.unit != player.unit()) return;
+            var block = e.tile.build instanceof mindustry.world.blocks.ConstructBlock.ConstructBuild c ? c.current : e.tile.block();
+            talker.sawBuild(block, e.tile.worldx(), e.tile.worldy(), true);
         });
         Events.on(StateChangeEvent.class, e -> {
             if (!stopped) progress.save();
@@ -136,14 +146,15 @@ public class AzariMod extends Mod {
         if (companion == null) return;
 
         observer.watch();
+        talker.update();
         if (features == null) {
-            scanner.scan(team());
+            scanner.scan(team(), companion);
             features = observer.features(team(), scanner);
         }
 
         if ((window += Time.delta) >= WINDOW) {
             window = 0f;
-            scanner.scan(team());
+            scanner.scan(team(), companion);
             if (observer.finishWindow(progress.brain, features)) gain(4);
             features = observer.features(team(), scanner);
         }
@@ -166,6 +177,7 @@ public class AzariMod extends Mod {
         var core = team().core();
         if (core == null) return;
         companion = companionType.spawn(team(), core.x + 16f, core.y + 16f);
+        talker.reply(talker.line("join"));
     }
 
     public void gain(int amount) {
@@ -203,9 +215,29 @@ public class AzariMod extends Mod {
         ui.toast(Core.bundle.format(key, b.block.localizedName, b.tileX(), b.tileY()));
     }
 
+    /** Имя над головой, как у игрока, и последняя реплика. */
+    private void drawName() {
+        Font font = Fonts.outline;
+        boolean ints = font.usesIntegerPositions();
+        font.setUseIntegerPositions(false);
+        font.getData().setScale(0.25f / arc.scene.ui.layout.Scl.scl(1f));
+        Draw.z(Layer.playerName);
+        font.setColor(Color.valueOf("57cdbe"));
+        font.draw("Azari", companion.x, companion.y + 11f, Align.center);
+        if (talker.bubbleTime > 0f) {
+            font.setColor(Color.white);
+            font.draw(talker.bubble, companion.x - 60f, companion.y + 22f, 120f, Align.center, true);
+        }
+        font.getData().setScale(1f);
+        font.setColor(Color.white);
+        font.setUseIntegerPositions(ints);
+        Draw.reset();
+    }
+
     private void draw() {
         AzariAI ai = ai();
         if (stopped || ai == null || !state.isGame()) return;
+        drawName();
         if (ai.task != Task.production && ai.task != Task.defense) return;
 
         // уровень «надзора» задаёт, сколько проблем обводить сразу

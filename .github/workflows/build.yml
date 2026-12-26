@@ -17,8 +17,9 @@ jobs:
       - name: Neural net test
         run: |
           mkdir -p /tmp/bt
-          javac -encoding UTF-8 -d /tmp/bt src/azari/ai/Brain.java test/BrainTest.java
+          javac -encoding UTF-8 -d /tmp/bt src/azari/ai/Brain.java src/azari/chat/Intents.java test/*.java
           java -cp /tmp/bt BrainTest
+          java -cp /tmp/bt IntentsTest
       - run: gradle jar --no-daemon
       - uses: android-actions/setup-android@v3
         with:

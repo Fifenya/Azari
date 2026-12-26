@@ -26,6 +26,7 @@ public class AzariUI {
     private final AzariMod mod;
     private final KeyBind menuKey = KeyBind.add("azari_menu", KeyCode.k, "azari");
     private BaseDialog dialog;
+    private ChatPanel chat;
     /** Версия, уведомление о которой игрок закрыл крестиком. */
     private String dismissed = "";
 
@@ -34,8 +35,10 @@ public class AzariUI {
 
         Events.on(ClientLoadEvent.class, e -> {
             buildHud();
+            chat = new ChatPanel(mod);
             ui.settings.addCategory("Azari", Icon.units, t -> {
                 t.checkPref("azari-autocheck", true);
+                t.checkPref("azari-talk", true);
                 t.button("@azari.open", Icon.units, this::show).width(300f).height(50f).padTop(10f).row();
             });
             mod.updater.listener = this::updateFinished;
@@ -75,6 +78,9 @@ public class AzariUI {
             b.label(() -> mod.progress.points() > 0 ? "Azari [accent]+" + mod.progress.points() : "Azari").style(Styles.outlineLabel);
         }, Styles.cleart, this::show).height(30f).minWidth(90f).right();
         panel.row();
+        // в одиночной игре у чата нет своей кнопки
+        panel.collapser(c -> c.button(Icon.chatSmall, Styles.cleari, () -> chat.open()).size(36f), () -> mobile && !net.active()).right();
+        panel.row();
 
         // ненавязчивая плашка о новой версии
         panel.collapser(note -> {
@@ -107,14 +113,19 @@ public class AzariUI {
                 azari.Progress.xpForLevel(mod.progress.level() + 1), mod.progress.points())).wrap().row();
             t.label(() -> {
                 var ai = mod.ai();
-                return Core.bundle.format("azari.now", ai == null ? "—" : ai.task.title(), mod.progress.brain.lessons);
+                return Core.bundle.format("azari.now", ai == null ? "—" : ai.describe(), mod.progress.brain.lessons);
             }).wrap().color(Pal.lightishGray).row();
 
             t.table(row -> {
                 row.defaults().growX().height(46f).pad(2f);
                 row.button("@azari.good", Icon.up, () -> feedback(1f));
                 row.button("@azari.bad", Icon.down, () -> feedback(0f));
-                row.button("@azari.stay", Icon.players, Styles.togglet, () -> mod.stayClose = !mod.stayClose).checked(b -> mod.stayClose);
+                row.button("@azari.stay", Icon.players, Styles.togglet, () -> {
+                    var ai = mod.ai();
+                    if (ai == null) return;
+                    if (ai.following()) ai.release();
+                    else if (!ai.askFollow()) ui.showInfoFade("@azari.say.tooTired.button");
+                }).checked(b -> mod.ai() != null && mod.ai().following());
             }).row();
 
             t.add("@azari.skills").color(Pal.accent).padTop(10f).row();
@@ -151,6 +162,7 @@ public class AzariUI {
             t.button("@azari.update.install", Icon.download, this::showUpdate).height(46f).disabled(b -> !mod.updater.hasUpdate() || mod.updater.busy).row();
             t.button("@azari.reset", Icon.trash, () -> ui.showConfirm("@azari.reset", "@azari.reset.confirm", () -> {
                 mod.progress.reset();
+                mod.talker.forget();
                 rebuild();
             })).height(46f).padTop(14f).row();
         }).growY().scrollX(false);

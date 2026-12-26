@@ -1,6 +1,7 @@
 package azari.ai;
 
 import arc.math.Mathf;
+import arc.math.geom.Vec2;
 import arc.struct.Seq;
 import arc.util.Time;
 import azari.AzariMod;
@@ -29,7 +30,15 @@ public class AzariAI extends AIController {
     /** То, на что Азари сейчас смотрит. */
     public Building focus;
 
-    private float thinkTime, mineSearchTime, workTime;
+    /** Чем занята в свободное время. */
+    public enum Pastime { stroll, explore, visit, rest, follow }
+
+    public final Mind mind = new Mind();
+    public Pastime pastime = Pastime.stroll;
+
+    private float thinkTime, mineSearchTime, workTime, pastimeTime, followTime;
+    private final Vec2 goal = new Vec2();
+    private boolean arrived;
     private Tile ore;
     private Item oreItem;
 
@@ -37,6 +46,13 @@ public class AzariAI extends AIController {
     public void updateMovement() {
         AzariMod mod = AzariMod.instance;
         if (mod == null || AzariMod.stopped) return;
+
+        mind.update(Time.delta / 60f, task != Task.follow, task == Task.follow && pastime == Pastime.rest);
+        pastimeTime -= Time.delta;
+        if (followTime > 0f && (followTime -= Time.delta) <= 0f) {
+            thinkTime = 0f;
+            mod.talker.say(mod.talker.line("followDone"));
+        }
 
         if ((thinkTime -= Time.delta) <= 0f) {
             thinkTime = 180f;
@@ -59,7 +75,7 @@ public class AzariAI extends AIController {
             case repair -> repair(mod);
             case rebuild -> rebuild(mod);
             case fight -> fight(mod);
-            default -> follow();
+            default -> freeTime(mod);
         }
 
         if (!unit.moving()) unit.lookAt(unit.prefRotation());
@@ -88,21 +104,31 @@ public class AzariAI extends AIController {
             case supply -> unit.closestCore() != null && neededOre() != null ? 0.45f : 0f;
             case ammo -> s.hungryTurrets.any() ? 0.8f + (s.emptyTurrets.any() ? 0.4f : 0f) : 0f;
             case repair -> s.damaged.any() ? 0.9f : 0f;
-            case rebuild -> data.plans.isEmpty() || unit.closestCore() == null ? 0f : 0.7f;
+            case rebuild -> unit.closestCore() != null && seesPlan(data) ? 0.7f : 0f;
             case fight -> enemyNear(mod) != null ? 1.3f : 0f;
             case follow -> 0.25f;
         };
     }
 
+    private boolean seesPlan(Teams.TeamData data) {
+        for (int i = 0; i < data.plans.size; i++) {
+            Teams.BlockPlan plan = data.plans.get(i);
+            if (Scanner.sees(unit, plan.x * tilesize, plan.y * tilesize)) return true;
+        }
+        return false;
+    }
+
     private void think(AzariMod mod) {
-        mod.scanner.scan(unit.team);
+        mod.scanner.scan(unit.team, unit);
         Task best = Task.follow;
-        if (!mod.stayClose) {
+        if (followTime <= 0f) {
             float[] mood = mod.progress.brain.predict(mod.observer.features(unit.team, mod.scanner));
-            float bestScore = 0f;
+            // свои желания: устала, соскучилась или стало любопытно
+            float bestScore = mind.energy < 0.15f || (pastime == Pastime.rest && mind.energy < 0.9f) ? 1.2f
+                    : mind.social >= 1f ? 0.7f : mind.curiosity >= 1f ? 0.55f : 0.15f;
             for (Task t : Task.values()) {
-                if (!mod.progress.can(t)) continue;
-                float score = urgency(mod, t) * (0.35f + mood[t.ordinal()]) * (t == task ? 1.15f : 1f);
+                if (t == Task.follow || !mod.progress.can(t)) continue;
+                float score = urgency(mod, t) * (0.35f + mood[t.ordinal()]) * (t == task ? 1.15f : Mathf.random(0.85f, 1.1f));
                 if (score > bestScore) {
                     bestScore = score;
                     best = t;
@@ -112,14 +138,96 @@ public class AzariAI extends AIController {
         if (best != task) {
             task = best;
             focus = null;
+            pastimeTime = 0f;
         }
     }
 
-    private void follow() {
+    /** Игрок зовёт с собой. Уставшая откажется. */
+    public boolean askFollow() {
+        if (mind.energy < 0.15f) return false;
+        followTime = 60f * 150f;
+        thinkTime = 0f;
+        return true;
+    }
+
+    public void release() {
+        followTime = 0f;
+        pastimeTime = 0f;
+        thinkTime = 0f;
+    }
+
+    public boolean following() {
+        return followTime > 0f;
+    }
+
+    /** Что она сейчас делает, словами. */
+    public String describe() {
+        return task != Task.follow ? task.title().toLowerCase() : arc.Core.bundle.get("azari.pastime." + (following() ? Pastime.follow : pastime).name());
+    }
+
+    private Unit friend() {
+        return !headless && player != null && !player.dead() && player.team() == unit.team ? player.unit() : null;
+    }
+
+    private void freeTime(AzariMod mod) {
         focus = null;
-        Unit p = !headless && player != null && !player.dead() && player.team() == unit.team ? player.unit() : null;
-        if (p != null) moveTo(p, 48f, 40f);
-        else if (unit.closestCore() != null) moveTo(unit.closestCore(), 60f, 40f);
+        Unit p = friend();
+        if (following()) {
+            if (p != null) moveTo(p, 48f, 40f);
+            return;
+        }
+        if (pastimeTime <= 0f || (pastime == Pastime.stroll && mind.social >= 1f && p != null)) choosePastime(mod, p);
+
+        if (pastime == Pastime.visit && p != null) goal.set(p.x, p.y);
+        float near = pastime == Pastime.visit ? 56f : 24f;
+        if (!unit.within(goal, near + 8f)) {
+            moveTo(goal, near, 40f);
+        } else if (!arrived) {
+            arrived = true;
+            if (pastime == Pastime.visit) {
+                mind.social = 0f;
+                mod.talker.remark("visit", 0.8f);
+                pastimeTime = Math.min(pastimeTime, 60f * 15f);
+            } else if (pastime == Pastime.explore) {
+                mind.curiosity = 0f;
+                Building seen = indexer.findTile(unit.team, unit.x, unit.y, 80f, b -> true);
+                if (seen != null) mod.talker.remark("lookAt", 0.5f, seen.block.localizedName);
+            }
+        }
+    }
+
+    private void choosePastime(AzariMod mod, Unit p) {
+        arrived = false;
+        pastimeTime = 60f * Mathf.random(15f, 35f);
+        Building core = unit.closestCore();
+        if (mind.energy < 0.5f && core != null) {
+            pastime = Pastime.rest;
+            pastimeTime = 60f * 40f;
+            goal.set(core.x + Mathf.range(24f), core.y + Mathf.range(24f));
+            mod.talker.remark("resting", 0.5f);
+        } else if (mind.social >= 1f && p != null) {
+            pastime = Pastime.visit;
+            pastimeTime = 60f * 60f;
+        } else if (mind.curiosity >= 1f) {
+            pastime = Pastime.explore;
+            pastimeTime = 60f * 60f;
+            // идёт взглянуть на часть базы, которую сейчас не видно, но не на край света
+            Seq<Building> far = unit.team.data().buildings.select(b -> !Scanner.sees(unit, b.x, b.y) && unit.within(b, 150f * tilesize));
+            if (far.any()) goal.set(far.random());
+            else randomGoal(core, 40f);
+        } else {
+            pastime = Pastime.stroll;
+            randomGoal(core, 25f);
+        }
+    }
+
+    private void randomGoal(Building core, float tiles) {
+        float x = core == null ? unit.x : core.x, y = core == null ? unit.y : core.y;
+        goal.set(Mathf.clamp(x + Mathf.range(tiles * tilesize), 0f, world.unitWidth()), Mathf.clamp(y + Mathf.range(tiles * tilesize), 0f, world.unitHeight()));
+    }
+
+    private AzariMod mod() {
+        return AzariMod.instance;
     }
 
     private void watch(Seq<Building> list) {
@@ -127,7 +235,7 @@ public class AzariAI extends AIController {
             focus = list.min(b -> unit.dst2(b));
             if (focus != null) AzariMod.instance.noticed(focus, task);
         }
-        if (focus == null) follow();
+        if (focus == null) freeTime(mod());
         else moveTo(focus, 32f, 40f);
     }
 
@@ -149,7 +257,8 @@ public class AzariAI extends AIController {
         if ((mineSearchTime -= Time.delta) <= 0f || ore == null) {
             mineSearchTime = 120f;
             oreItem = neededOre();
-            ore = oreItem == null ? null : indexer.findClosestOre(core.x, core.y, oreItem);
+            ore = oreItem == null ? null : indexer.findClosestOre(unit.x, unit.y, oreItem);
+            if (ore != null && !unit.within(ore, 90f * tilesize)) ore = null;
         }
         if (ore == null) return;
 
@@ -176,7 +285,7 @@ public class AzariAI extends AIController {
             focus = mod.scanner.hungryTurrets.min(b -> (mod.scanner.emptyTurrets.contains(b) ? 0f : 1e9f) + unit.dst2(b));
         }
         if (!(focus instanceof ItemTurret.ItemTurretBuild turret)) {
-            follow();
+            freeTime(mod);
             return;
         }
         ItemTurret block = (ItemTurret) turret.block;
@@ -221,7 +330,7 @@ public class AzariAI extends AIController {
             focus = mod.scanner.damaged.min(b -> b.isValid() && b.damaged(), b -> unit.dst2(b));
         }
         if (focus == null) {
-            follow();
+            freeTime(mod);
             return;
         }
         moveTo(focus, 40f, 30f);
@@ -241,14 +350,14 @@ public class AzariAI extends AIController {
             int limit = mod.progress.of(Skill.rebuild) * 2;
             for (int i = 0; i < data.plans.size && unit.plans.size < limit; i++) {
                 Teams.BlockPlan plan = data.plans.get(i);
-                if (Build.validPlace(plan.block, unit.team, plan.x, plan.y, plan.rotation)) {
+                if (Scanner.sees(unit, plan.x * tilesize, plan.y * tilesize) && Build.validPlace(plan.block, unit.team, plan.x, plan.y, plan.rotation)) {
                     unit.addBuild(new BuildPlan(plan.x, plan.y, plan.rotation, plan.block, plan.config));
                 }
             }
         }
         BuildPlan current = unit.buildPlan();
         if (current == null) {
-            follow();
+            freeTime(mod);
             return;
         }
         unit.updateBuilding = true;
@@ -269,7 +378,7 @@ public class AzariAI extends AIController {
         Teamc enemy = enemyNear(mod);
         if (enemy == null) {
             unit.controlWeapons(false);
-            follow();
+            freeTime(mod);
             return;
         }
         target = enemy;

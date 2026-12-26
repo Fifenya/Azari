@@ -1,5 +1,6 @@
 package azari.ai;
 
+import arc.math.geom.Position;
 import arc.struct.Seq;
 import mindustry.game.Team;
 import mindustry.gen.Building;
@@ -16,7 +17,15 @@ public class Scanner {
     public final Seq<Building> stalled = new Seq<>(), emptyTurrets = new Seq<>(), hungryTurrets = new Seq<>(), damaged = new Seq<>();
     public int producers, turrets, total, enemies;
 
-    public void scan(Team team) {
+    /** Обзор как у игрока с отдалённой камерой: полширины и полвысоты экрана в клетках. */
+    public static final float SIGHT_X = 60f * tilesize, SIGHT_Y = 34f * tilesize;
+
+    public static boolean sees(Position from, float x, float y) {
+        return Math.abs(from.getX() - x) <= SIGHT_X && Math.abs(from.getY() - y) <= SIGHT_Y;
+    }
+
+    /** Замечает только то, что попадает в обзор смотрящего. */
+    public void scan(Team team, Position eyes) {
         stalled.clear();
         emptyTurrets.clear();
         hungryTurrets.clear();
@@ -24,7 +33,7 @@ public class Scanner {
         producers = turrets = total = 0;
 
         for (Building b : team.data().buildings) {
-            if (!b.isValid()) continue;
+            if (!b.isValid() || !sees(eyes, b.x, b.y)) continue;
             total++;
             if (b.damaged()) damaged.add(b);
 
@@ -43,7 +52,7 @@ public class Scanner {
 
         enemies = 0;
         mindustry.gen.Groups.unit.each(u -> {
-            if (u.team != team && u.team != Team.derelict && u.isValid()) enemies++;
+            if (u.team != team && u.team != Team.derelict && u.isValid() && sees(eyes, u.x, u.y)) enemies++;
         });
     }
 
