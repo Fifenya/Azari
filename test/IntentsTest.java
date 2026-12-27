@@ -15,6 +15,15 @@ public class IntentsTest {
         check("построю тут стену", Intent.unknown);
         check("построй что-нибудь", Intent.build);
         check("не строй", Intent.stopBuild);
+        check("Сделай добычу свинца", Intent.mine);
+        check("накопай меди", Intent.mine);
+        check("поставь буры на титан", Intent.mine);
+        check("что такое свинец", Intent.info);
+        check("построй турель", Intent.turret);
+        check("почини базу", Intent.fix);
+        check("принеси патроны", Intent.feed);
+        if (!"lead".equals(Intents.ore("Сделай добычу свинца"))) throw new AssertionError("lead");
+        if (Intents.yesNo("да, конечно") != 1 || Intents.yesNo("не-а, нет") != -1 || Intents.mood("не очень") != -1 || Intents.mood("норм") != 1) throw new AssertionError("answers");
         String[] lesson = Intents.lesson("Азари, запомни: Любимый блок? = дуо!");
         if (lesson == null || !lesson[0].equals("любимый блок") || !lesson[1].equals("дуо!")) throw new AssertionError("lesson");
         if (Intents.mentions("лазарит")) throw new AssertionError("name inside a word");

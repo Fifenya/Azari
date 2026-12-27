@@ -32,9 +32,14 @@ public class Talker {
     private final Phrases phrases = loadPhrases();
     private long lastAsked;
     private float cooldown, watchTime;
+    private String topic;
     private String lastHeard = "";
     private long lastHeardAt;
     private int lastEnemies;
+
+    /** Заданный ею вопрос, на который ещё можно ответить. */
+    private String asked;
+    private long askedAt;
 
     /** Последняя реплика: рисуется над головой. */
     public String bubble = "";
@@ -48,7 +53,8 @@ public class Talker {
 
         // на хосте сообщения приходят из обычного чата игры
         Events.on(PlayerChatEvent.class, e -> {
-            if (AzariMod.stopped || !net.server() || e.message == null || !Intents.mentions(e.message)) return;
+            if (AzariMod.stopped || !net.server() || e.message == null) return;
+            if (!Intents.mentions(e.message) && !(waiting() && !e.message.startsWith("/"))) return;
             hear(e.message, e.player);
         });
         Events.on(BlockDestroyEvent.class, e -> {
@@ -62,6 +68,7 @@ public class Talker {
         cooldown = 60f * 20f;
         bubbleTime = 0f;
         lastEnemies = 0;
+        asked = null;
     }
 
     private boolean sees(float x, float y) {
@@ -103,6 +110,7 @@ public class Talker {
         // по-русски — большой набор из файла, на других языках — короткий из перевода
         String text = Core.settings.getString("locale", "default").startsWith("ru") || (Core.settings.getString("locale", "default").equals("default") && java.util.Locale.getDefault().getLanguage().equals("ru"))
                 ? phrases.random(id) : null;
+        if (text != null) topic = phrases.lastTopic;
         if (text == null) {
             String[] variants = Core.bundle.get("azari.say." + id).split("\\|");
             text = variants[Mathf.random(variants.length - 1)];
@@ -128,7 +136,8 @@ public class Talker {
         }
         lastAsked = Time.millis();
         String name = from != null ? Strings.stripColors(from.name) : Core.settings.getString("name", "");
-        llm.ask(prompt(scripted), (name.isEmpty() ? "" : name + ": ") + text,
+        int bond = mod.bond.levelOf(from);
+        llm.ask(prompt(scripted) + " " + Core.bundle.get("azari.ai.bond" + bond), (name.isEmpty() ? "" : name + ": ") + text,
                 said -> {
                     if (!AzariMod.stopped && state.isGame()) say(said);
                 },
@@ -158,10 +167,78 @@ public class Talker {
         say(line(id, args));
     }
 
+    private boolean waiting() {
+        return asked != null && Time.timeSinceMillis(askedAt) < 45000;
+    }
+
+    public void showBubble(String text) {
+        bubble = text;
+        bubbleTime = 60f * 6f;
+    }
+
+    /** Заготовленный отклик на ответ игрока. */
+    private String reaction(String topic, String text) {
+        if (topic.equals("plan")) return line("ansPlan");
+        if (topic.equals("how")) {
+            int mood = Intents.mood(text);
+            if (mood != 0) return line(mood > 0 ? "ansGood" : "ansBad");
+        }
+        int yes = Intents.yesNo(text);
+        return line(yes > 0 ? "ansYes" : yes < 0 ? "ansNo" : "ansOther");
+    }
+
+    /** Факты об игровом блоке, предмете или юните, названном в сообщении. */
+    private String info(String text) {
+        String s = " " + Intents.normalize(text);
+        mindustry.ctype.UnlockableContent best = null;
+        int length = 0;
+        for (var list : new arc.struct.Seq[]{content.blocks(), content.items(), content.units(), content.liquids()}) {
+            for (Object o : list) {
+                var c = (mindustry.ctype.UnlockableContent) o;
+                String name = Intents.normalize(c.localizedName);
+                if (name.length() < 3 || name.length() <= length) continue;
+                boolean all = true;
+                // окончания в русском меняются, сравниваем основы
+                for (String word : name.split(" ")) all &= s.contains(" " + word.substring(0, Math.max(Math.min(3, word.length()), word.length() - 2)));
+                if (all) {
+                    best = c;
+                    length = name.length();
+                }
+            }
+        }
+        if (best == null) return null;
+        StringBuilder facts = new StringBuilder();
+        if (best instanceof Block block && block.requirements.length > 0) {
+            facts.append(Core.bundle.get("azari.cost"));
+            for (var stack : block.requirements) facts.append(' ').append(stack.item.localizedName).append(' ').append(stack.amount).append(';');
+            facts.append(' ');
+        }
+        if (best.description != null) {
+            String d = Strings.stripColors(best.description);
+            facts.append(d.length() > 140 ? d.substring(0, 140) + "…" : d);
+        }
+        if (best instanceof mindustry.type.Item item) {
+            int uses = content.blocks().count(b -> {
+                for (var stack : b.requirements) if (stack.item == item) return true;
+                return false;
+            });
+            facts.append(' ').append(Core.bundle.format("azari.itemFacts", item.hardness, uses));
+        }
+        if (best instanceof mindustry.type.UnitType type) facts.append(' ').append(Core.bundle.format("azari.unitFacts", (int) type.health, type.speed));
+        String said = facts.toString().trim();
+        return line("info", best.localizedName, said.isEmpty() ? Core.bundle.get("azari.noFacts") : said);
+    }
+
     public void say(String text) {
         cooldown = QUIET;
-        bubble = text;
-        bubbleTime = 60f * 5f;
+        showBubble(text);
+        azari.social.Net.sendBubble(text);
+        if (text.contains("?")) {
+            asked = topic == null ? "yesno" : topic;
+            askedAt = Time.millis();
+            llm.remember(text);
+        }
+        topic = null;
         String message = "[#57cdbe]Azari[white]: " + text;
         if (net.server()) Call.sendMessage(message);
         else if (!headless) localChat.get(message);
@@ -185,13 +262,21 @@ public class Talker {
         if (ai == null) return;
         // приказывать и учить может только хозяин игры
         boolean owner = from == null || from == player;
+        String pending = waiting() ? asked : null;
+        asked = null;
         String known = taught.get(Intents.normalize(text));
         if (known != null) {
             reply(known);
             return;
         }
+        // ответ на её вопрос, если это не просьба и не другой вопрос
+        Intents.Intent intent = Intents.match(text);
+        if (pending != null && !text.contains("?") && (intent == Intents.Intent.unknown || intent == Intents.Intent.praise || intent == Intents.Intent.scold)) {
+            answer(text, from, reaction(pending, text));
+            return;
+        }
 
-        switch (Intents.match(text)) {
+        switch (intent) {
             case teach -> {
                 if (!owner) return;
                 String[] lesson = Intents.lesson(text);
@@ -203,7 +288,33 @@ public class Talker {
                 save();
                 reply(line("learned"));
             }
-            case follow -> answer(text, from, !owner ? line("notYou") : ai.askFollow() ? line("follow") : line("tooTired"));
+            // позвать может хозяин или тот, кого она уже считает другом
+            case follow -> answer(text, from, !owner && mod.bond.levelOf(from) < 2 ? line("notYou") : ai.askFollow(from) ? line("follow") : line("tooTired"));
+            case mine -> {
+                if (!owner) {
+                    answer(text, from, line("notYou"));
+                    return;
+                }
+                var item = content.item(Intents.ore(text));
+                var plan = ai.mine(mod, item);
+                String said;
+                if (plan.project == null) said = plan.problem.equals("mineNoRes") ? line("mineNoRes", item.localizedName, plan.missing) : line(plan.problem, item.localizedName);
+                else if (plan.drills < plan.possible) said = line("minePartial", item.localizedName, plan.drills, plan.possible, plan.missing);
+                else said = line("mineStart", item.localizedName, plan.drills);
+                reply(said); // цифры передаются точно, без пересказа ИИ
+            }
+            case turret -> {
+                if (owner) answer(text, from, ai.buildTurret(mod) ? line("willBuild") : line("cantBuild"));
+                else answer(text, from, line("notYou"));
+            }
+            case fix, feed -> {
+                if (!owner && mod.bond.levelOf(from) < 2) answer(text, from, line("notYou"));
+                else answer(text, from, ai.order(mod, intent == Intents.Intent.fix ? Task.repair : Task.ammo) ? line("willDo") : line("nothingToDo"));
+            }
+            case info -> {
+                String facts = info(text);
+                answer(text, from, facts != null ? facts : line("unknown"));
+            }
             case free -> {
                 if (!owner) return;
                 ai.release();
@@ -228,10 +339,15 @@ public class Talker {
             case who -> answer(text, from, line("who"));
             case thanks -> answer(text, from, line("welcome"));
             case praise, scold -> {
-                if (!owner) return;
-                boolean good = Intents.match(text) == Intents.Intent.praise;
+                if (!owner) {
+                    mod.bond.change(from, intent == Intents.Intent.praise ? 120f : -60f);
+                    answer(text, from, line(intent == Intents.Intent.praise ? "praised" : "scolded"));
+                    return;
+                }
+                boolean good = intent == Intents.Intent.praise;
                 Task rated = ai.task != Task.follow ? ai.task : ai.lastReport;
                 if (rated != null) for (int i = 0; i < 4; i++) mod.teach(rated, good ? 1f : 0f, 1f);
+                mod.bond.change(from, good ? 120f : -60f);
                 answer(text, from, line(good ? "praised" : "scolded"));
             }
             case help -> answer(text, from, line("help"));

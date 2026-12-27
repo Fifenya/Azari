@@ -13,7 +13,7 @@ import arc.util.serialization.Jval;
  * Модель умеет лишь говорить: команды в игре выполняет код мода.
  */
 public class LLM {
-    private static final int HISTORY = 12, MAX_REPLY = 220;
+    private static final int HISTORY = 12, MAX_REPLY = 400;
     private final Seq<String[]> history = new Seq<>();
     public boolean busy;
 
@@ -37,6 +37,13 @@ public class LLM {
     public static boolean safe(String url) {
         return url.startsWith("https://")
                 || url.matches("http://(localhost|127\\.\\d+\\.\\d+\\.\\d+|10\\.\\d+\\.\\d+\\.\\d+|192\\.168\\.\\d+\\.\\d+|172\\.(1[6-9]|2\\d|3[01])\\.\\d+\\.\\d+)([:/].*)?");
+    }
+
+    /** Её собственный вопрос, чтобы модель понимала ответ на него. */
+    public void remember(String said) {
+        if (!history.isEmpty() && history.peek()[1].equals(said)) return;
+        history.add(new String[]{"assistant", said});
+        while (history.size > HISTORY) history.remove(0);
     }
 
     public void forget() {

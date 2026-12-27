@@ -52,7 +52,7 @@ public class Builder {
         Building core = unit.closestCore();
         if (core == null || !Core.settings.getBool("azari-build", true)) return null;
         Project project = null;
-        if (canDefend && turrets < MAX_TURRETS && (drills >= 1 || Mathf.chance(0.3f))) project = turretPost(unit, core);
+        if (canDefend && turrets < MAX_TURRETS && (drills >= 1 || Mathf.chance(0.3f))) project = turretPost(unit, core, false);
         if (project == null && drills < MAX_DRILLS) project = drillLine(unit, core);
         return project != null && affordable(core, project) ? project : null;
     }
@@ -105,6 +105,291 @@ public class Builder {
             }
         }
         return true;
+    }
+
+    /** Итог расчёта добычи по просьбе: проект и сколько буров влезло бы и по карману. */
+    public static class MinePlan {
+        public Project project;
+        public int drills, possible;
+        /** Чего не хватает до полной схемы, словами. */
+        public String missing = "";
+        /** Ситуация для реплики, если проекта нет. */
+        public String problem;
+    }
+
+    /** Буры без энергии, от быстрого к простому. */
+    private Seq<Drill> drillsFor(Item item) {
+        return Seq.with((Drill) Blocks.pneumaticDrill, (Drill) Blocks.mechanicalDrill).select(d -> d.tier >= item.hardness && allowed(d));
+    }
+
+    /**
+     * Самая производительная схема без энергии: прямой конвейер вдоль залежи, буры 2×2 по обе стороны,
+     * каждый захватывает как можно больше нужной руды, затем лента до ядра.
+     */
+    public MinePlan mine(Unit unit, Item item) {
+        MinePlan result = new MinePlan();
+        Building core = unit.closestCore();
+        if (core == null || !allowed(Blocks.conveyor)) {
+            result.problem = "mineNoOre";
+            return result;
+        }
+        Seq<Drill> types = drillsFor(item);
+        if (types.isEmpty()) {
+            result.problem = "mineNoDrill";
+            return result;
+        }
+
+        for (Drill drill : types) {
+            Seq<BuildPlan> full = layout(unit, core, item, drill);
+            if (full == null) {
+                result.problem = "mineNoOre";
+                return result;
+            }
+            int possible = full.count(p -> p.block == drill);
+            // сколько буров по карману: убираем самые дальние по ходу ленты
+            Seq<BuildPlan> fit = full.copy();
+            while (fit.count(p -> p.block == drill) > 0 && !missing(core, fit).isEmpty()) trim(fit, drill);
+            int drills = fit.count(p -> p.block == drill);
+            // быстрый бур берём, только если на него хватает целиком; иначе простой
+            if (drill != types.peek() && drills < possible) continue;
+
+            result.possible = possible;
+            result.drills = drills;
+            if (drills == 0) {
+                Seq<BuildPlan> one = full.copy();
+                while (one.count(p -> p.block == drill) > 1) trim(one, drill);
+                result.missing = missing(core, one);
+                result.problem = "mineNoRes";
+                return result;
+            }
+            result.missing = missing(core, full);
+            result.project = new Project(false);
+            result.project.left.addAll(fit);
+            return result;
+        }
+        result.problem = "mineNoOre";
+        return result;
+    }
+
+    /** Порядок в плане: сначала лента от ядра, потом буры от ближнего к дальнему. */
+    private void trim(Seq<BuildPlan> plans, Block drill) {
+        int last = -1;
+        for (int i = 0; i < plans.size; i++) if (plans.get(i).block == drill) last = i;
+        if (last >= 0) plans.remove(last);
+        // хвост ленты за последним буром не нужен
+        int keep = -1;
+        for (BuildPlan d : plans) {
+            if (d.block != drill) continue;
+            for (int i = 0; i < plans.size; i++) {
+                BuildPlan c = plans.get(i);
+                if (c.block == Blocks.conveyor && touches(d, c.x, c.y)) {
+                    keep = Math.max(keep, i);
+                    break;
+                }
+            }
+        }
+        for (int i = plans.size - 1; i > keep; i--) if (plans.get(i).block == Blocks.conveyor) plans.remove(i);
+    }
+
+    private static boolean touches(BuildPlan drill, int x, int y) {
+        boolean alongX = x >= drill.x && x <= drill.x + 1, alongY = y >= drill.y && y <= drill.y + 1;
+        return (alongX && (y == drill.y - 1 || y == drill.y + 2)) || (alongY && (x == drill.x - 1 || x == drill.x + 2));
+    }
+
+    private String missing(Building core, Seq<BuildPlan> plans) {
+        if (state.rules.infiniteResources || core.team.rules().infiniteResources) return "";
+        arc.struct.ObjectIntMap<Item> need = new arc.struct.ObjectIntMap<>();
+        for (BuildPlan p : plans) {
+            for (ItemStack s : p.block.requirements) need.increment(s.item, Mathf.ceil(s.amount * state.rules.buildCostMultiplier));
+        }
+        StringBuilder out = new StringBuilder();
+        for (var e : need) {
+            int lack = e.value - core.items.get(e.key);
+            if (lack > 0) out.append(out.length() == 0 ? "" : ", ").append(e.key.localizedName).append(' ').append(lack);
+        }
+        return out.toString();
+    }
+
+    private Seq<BuildPlan> layout(Unit unit, Building core, Item item, Drill drill) {
+        // залежи поблизости, склеенные из соседних клеток
+        IntSet seen = new IntSet();
+        Seq<Seq<Tile>> patches = new Seq<>();
+        for (int dx = -70; dx <= 70; dx++) {
+            for (int dy = -70; dy <= 70; dy++) {
+                Tile start = world.tile(core.tileX() + dx, core.tileY() + dy);
+                if (start == null || start.drop() != item || start.build != null || start.solid() || !seen.add(start.pos())) continue;
+                Seq<Tile> patch = Seq.with(start);
+                for (int i = 0; i < patch.size && patch.size < 200; i++) {
+                    for (Point2 d : Geometry.d8) {
+                        Tile n = patch.get(i).nearby(d.x, d.y);
+                        if (n != null && n.drop() == item && n.build == null && !n.solid() && seen.add(n.pos())) patch.add(n);
+                    }
+                }
+                patches.add(patch);
+            }
+        }
+        patches.sort(p -> -p.size / (1f + p.first().dst(core) / tilesize / 40f));
+
+        // из готовых схем берём ту, что даёт больше руды под бурами на единицу затрат
+        Seq<BuildPlan> best = null;
+        float bestValue = 0f;
+        for (int i = 0; i < Math.min(patches.size, 10); i++) {
+            Seq<BuildPlan> plan = trunk(unit, core, item, drill, patches.get(i));
+            if (plan == null) continue;
+            int ore = 0, belts = 0;
+            for (BuildPlan p : plan) {
+                if (p.block == drill) ore += covered(p.x, p.y, item);
+                else belts++;
+            }
+            float value = ore / (1f + belts / 30f);
+            if (value > bestValue) {
+                bestValue = value;
+                best = plan;
+            }
+        }
+        return best;
+    }
+
+    private Seq<BuildPlan> trunk(Unit unit, Building core, Item item, Drill drill, Seq<Tile> patch) {
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, maxX = 0, maxY = 0;
+        for (Tile t : patch) {
+            minX = Math.min(minX, t.x);
+            minY = Math.min(minY, t.y);
+            maxX = Math.max(maxX, t.x);
+            maxY = Math.max(maxY, t.y);
+        }
+        int bestScore = 0;
+        Seq<Point2> bestLine = null;
+        Seq<BuildPlan> bestDrills = null;
+        for (int axis = 0; axis < 2; axis++) {
+            boolean horizontal = axis == 0;
+            int from = horizontal ? minX : minY, to = horizontal ? maxX : maxY;
+            for (int offset = (horizontal ? minY : minX) - 1; offset <= (horizontal ? maxY : maxX) + 1; offset++) {
+                // непрерывный отрезок свободных клеток под ленту
+                Seq<Point2> line = new Seq<>();
+                for (int at = from - 1; at <= to + 2; at++) {
+                    int x = horizontal ? at : offset, y = horizontal ? offset : at;
+                    if (at <= to + 1 && line.size < 20 && passable(unit, core, x, y)) {
+                        line.add(new Point2(x, y));
+                        continue;
+                    }
+                    if (line.isEmpty()) continue;
+                    IntSet used = new IntSet();
+                    for (Point2 p : line) used.add(Point2.pack(p.x, p.y));
+                    Seq<BuildPlan> drills = new Seq<>();
+                    int score = place(unit, item, drill, line, horizontal, used, drills);
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestLine = line;
+                        bestDrills = drills;
+                    }
+                    line = new Seq<>();
+                }
+            }
+        }
+        if (bestLine == null) return null;
+
+        // ресурс должен ехать к тому концу, что ближе к ядру
+        Point2 a = bestLine.first(), b = bestLine.peek();
+        if (core.dst2(a.x * tilesize, a.y * tilesize) < core.dst2(b.x * tilesize, b.y * tilesize)) bestLine.reverse();
+        Point2 end = bestLine.peek();
+
+        IntSet blocked = new IntSet();
+        for (Point2 p : bestLine) blocked.add(Point2.pack(p.x, p.y));
+        for (BuildPlan d : bestDrills) {
+            for (int dx = 0; dx < 2; dx++) for (int dy = 0; dy < 2; dy++) blocked.add(Point2.pack(d.x + dx, d.y + dy));
+        }
+        Seq<BuildPlan> road = route(unit, core, end, blocked);
+        if (road == null) return null;
+
+        Seq<BuildPlan> result = new Seq<>(road);
+        result.reverse(); // от ядра к залежи
+        for (int i = bestLine.size - 2; i >= 0; i--) {
+            Point2 p = bestLine.get(i), next = bestLine.get(i + 1);
+            result.add(new BuildPlan(p.x, p.y, rotation(next.x - p.x, next.y - p.y), Blocks.conveyor));
+        }
+        bestDrills.sort(d -> Mathf.dst2(d.x, d.y, end.x, end.y));
+        result.addAll(bestDrills);
+        return result;
+    }
+
+    /** Жадно ставит буры вдоль ленты; возвращает число клеток руды под ними. */
+    private int place(Unit unit, Item item, Drill drill, Seq<Point2> line, boolean horizontal, IntSet used, Seq<BuildPlan> out) {
+        Seq<int[]> spots = new Seq<>();
+        for (Point2 p : line) {
+            for (int side : new int[]{-2, 1}) {
+                for (int shift = -1; shift <= 0; shift++) {
+                    int x = horizontal ? p.x + shift : p.x + side, y = horizontal ? p.y + side : p.y + shift;
+                    int ore = covered(x, y, item);
+                    if (ore > 0) spots.add(new int[]{x, y, ore});
+                }
+            }
+        }
+        spots.sort(s -> -s[2]);
+        int score = 0;
+        for (int[] s : spots) {
+            if (out.size >= 12) break; // больше одна лента не увезёт
+            boolean clear = true;
+            for (int dx = 0; dx < 2; dx++) for (int dy = 0; dy < 2; dy++) clear &= !used.contains(Point2.pack(s[0] + dx, s[1] + dy));
+            if (!clear || !free(unit, drill, s[0], s[1]) || !alone(s[0], s[1], drill)) continue;
+            for (int dx = 0; dx < 2; dx++) for (int dy = 0; dy < 2; dy++) used.add(Point2.pack(s[0] + dx, s[1] + dy));
+            out.add(new BuildPlan(s[0], s[1], 0, drill));
+            score += s[2];
+        }
+        return score;
+    }
+
+    /** Клеток нужной руды под буром; 0, если он стал бы копать что-то другое. */
+    private int covered(int x, int y, Item item) {
+        int wanted = 0, other = 0;
+        for (int dx = 0; dx < 2; dx++) {
+            for (int dy = 0; dy < 2; dy++) {
+                Tile t = world.tile(x + dx, y + dy);
+                if (t == null || t.drop() == null) continue;
+                if (t.drop() == item) wanted++;
+                else other++;
+            }
+        }
+        return wanted > other ? wanted : 0;
+    }
+
+    /** Лента от конца магистрали до ядра. Первый элемент — сам конец. */
+    private Seq<BuildPlan> route(Unit unit, Building core, Point2 start, IntSet blocked) {
+        IntQueue queue = new IntQueue();
+        IntIntMap parent = new IntIntMap();
+        int origin = Point2.pack(start.x, start.y);
+        parent.put(origin, -1);
+        queue.addLast(origin);
+        while (queue.size > 0 && parent.size < 4000) {
+            int pos = queue.removeFirst();
+            int x = Point2.x(pos), y = Point2.y(pos);
+            for (Point2 d : Geometry.d4) {
+                if (world.build(x + d.x, y + d.y) == core) {
+                    Seq<BuildPlan> result = new Seq<>();
+                    int next = Point2.pack(x + d.x, y + d.y);
+                    for (int at = pos; at != -1; at = parent.get(at, -1)) {
+                        int ax = Point2.x(at), ay = Point2.y(at);
+                        result.add(new BuildPlan(ax, ay, rotation(Point2.x(next) - ax, Point2.y(next) - ay), Blocks.conveyor));
+                        next = at;
+                    }
+                    result.reverse();
+                    return result;
+                }
+                int to = Point2.pack(x + d.x, y + d.y);
+                if (!parent.containsKey(to) && !blocked.contains(to) && passable(unit, core, x + d.x, y + d.y)) {
+                    parent.put(to, pos);
+                    queue.addLast(to);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Турель по прямой просьбе: без лимита и запаса, но по карману. */
+    public Project requestedTurret(Unit unit) {
+        Building core = unit.closestCore();
+        Project p = core == null ? null : turretPost(unit, core, true);
+        return p != null && missing(core, p.left).isEmpty() ? p : null;
     }
 
     private Project drillLine(Unit unit, Building core) {
@@ -193,11 +478,11 @@ public class Builder {
     }
 
     /** Турель со стеночкой со стороны, откуда приходят волны. */
-    private Project turretPost(Unit unit, Building core) {
+    private Project turretPost(Unit unit, Building core, boolean asked) {
         Block turret = Blocks.duo, wall = Blocks.copperWall;
         if (!allowed(turret) || !allowed(wall) || spawner.getSpawns().isEmpty()) return null;
         int near = indexer.findTile(unit.team, core.x, core.y, 20f * tilesize, b -> b instanceof Turret.TurretBuild) == null ? 0 : 1;
-        if (near > 0 && Mathf.chance(0.5f)) return null;
+        if (!asked && near > 0 && Mathf.chance(0.5f)) return null;
 
         Tile spawn = spawner.getSpawns().min(t -> t.dst2(core));
         float angle = arc.math.Angles.angle(core.x, core.y, spawn.worldx(), spawn.worldy());

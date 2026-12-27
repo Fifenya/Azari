@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /** Разбор сообщений игрока по ключевым словам. Не зависит от игры. */
 public class Intents {
     public enum Intent {
-        teach, follow, free, build, stopBuild, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
+        teach, mine, turret, fix, feed, info, follow, free, build, stopBuild, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
     }
 
     /** «запомни: вопрос = ответ» */
@@ -32,10 +32,44 @@ public class Intents {
         return key.isEmpty() ? null : new String[]{key, m.group(2).trim()};
     }
 
+    private static final String[][] ORES = {
+            {"copper", "мед", "copper"}, {"lead", "свин", "lead"}, {"coal", "угол", "угл", "coal"}, {"sand", "песок", "песк", "sand"},
+            {"titanium", "титан", "titanium"}, {"thorium", "тори", "thorium"}, {"scrap", "лом", "скрап", "scrap"}};
+
+    /** Какой ресурс просят добывать: внутреннее имя предмета или null. */
+    public static String ore(String text) {
+        String s = " " + normalize(text) + " ";
+        if (s.matches(" (что|зачем|сколько|как|почему|what|why|how) .*")) return null;
+        if (!has(s, "добыч", "добуд", "добыва", " бур", "накопа", "копай", "налад", "постав", "сделай", "нужен", "нужна", "нужно", " mine ", "drill", " get ")) return null;
+        for (String[] ore : ORES) {
+            for (int i = 1; i < ore.length; i++) if (s.contains(" " + ore[i])) return ore[0];
+        }
+        return null;
+    }
+
+    /** Ответ «да» (1), «нет» (-1) или ни то ни другое (0). */
+    public static int yesNo(String text) {
+        String s = " " + normalize(text) + " ";
+        if (has(s, " нет ", " неа ", " не ", " no ", " nope ")) return -1;
+        return has(s, " да ", " ага ", " угу ", " конечно ", " верно ", " точно ", " yes ", " yep ", " ok ", " ок ") ? 1 : 0;
+    }
+
+    /** Настроение ответа на «как дела». */
+    public static int mood(String text) {
+        String s = " " + normalize(text) + " ";
+        if (has(s, "плохо", "не очень", "так себе", "устал", "грустн", "ужас", "хреново", " bad ", "sad", "tired")) return -1;
+        return has(s, "хорош", "норм", "отлично", "супер", "класс", "неплохо", " ок ", "good", "fine", "great") ? 1 : 0;
+    }
+
     public static Intent match(String text) {
         if (lesson(text) != null) return Intent.teach;
         String s = " " + normalize(text) + " ";
         if (has(s, "не ходи за", "свободна", "отдыхай", "гуляй", "отстань", "dont follow", "don t follow", "stop following", "you are free")) return Intent.free;
+        if (ore(text) != null) return Intent.mine;
+        if (has(s, "постав турел", "построй турел", "сделай турел", "нужна турел", "сделай оборон", "build a turret", "build turret")) return Intent.turret;
+        if (has(s, "почини", "отремонтируй", " чини ", "repair", " fix ")) return Intent.fix;
+        if (has(s, "принеси патрон", "заряди", "дай патрон", "подвези патрон", "load the turret", "bring ammo")) return Intent.feed;
+        if (has(s, "что такое", "сколько стоит", "расскажи про", "расскажи о ", "зачем нужен", "зачем нужна", "what is", "how much is", "tell me about")) return Intent.info;
         if (has(s, "не строй", "хватит строить", "stop building", "don t build", "dont build")) return Intent.stopBuild;
         if (has(s, " построй", " построить можешь", " строй ", "build something", " build a ")) return Intent.build;
         if (has(s, "за мной", "иди сюда", "ко мне", "рядом будь", "follow me", "come here", "come with")) return Intent.follow;

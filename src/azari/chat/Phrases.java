@@ -41,8 +41,17 @@ public class Phrases {
         return bodies.containsKey(id) ? openers.get(id).length * bodies.get(id).length : 0;
     }
 
+    /** О чём спрашивает последняя выбранная фраза (пометка «~тема» в файле) или null. */
+    public String lastTopic;
+
     public String get(String id, int opener, int body) {
-        return openers.get(id)[opener] + " " + bodies.get(id)[body];
+        return openers.get(id)[opener] + " " + bodies.get(id)[body].replaceAll(" ~\\w+$", "");
+    }
+
+    private String topic(String id, int body) {
+        String line = bodies.get(id)[body];
+        int at = line.lastIndexOf(" ~");
+        return at < 0 ? null : line.substring(at + 2);
     }
 
     /** Случайная фраза, не из недавних. Null, если такой ситуации нет. */
@@ -50,7 +59,9 @@ public class Phrases {
         if (count(id) == 0) return null;
         String text = null;
         for (int i = 0; i < 8; i++) {
-            text = get(id, random.nextInt(openers.get(id).length), random.nextInt(bodies.get(id).length));
+            int body = random.nextInt(bodies.get(id).length);
+            text = get(id, random.nextInt(openers.get(id).length), body);
+            lastTopic = topic(id, body);
             if (!recent.contains(text)) break;
         }
         recent.add(text);

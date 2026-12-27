@@ -10,7 +10,11 @@ public class PhrasesTest {
             int n = p.count(id);
             Set<String> unique = new HashSet<>();
             int bodies = 0;
-            for (int o = 0; o < 11; o++) for (int b = 0; b < 16; b++) unique.add(p.get(id, o, b));
+            int openers = n;
+            for (int o = 0; ; o++) {
+                try { p.get(id, o, 0); } catch (ArrayIndexOutOfBoundsException e) { openers = o; break; }
+            }
+            for (int o = 0; o < openers; o++) for (int b = 0; b < n / openers; b++) unique.add(p.get(id, o, b));
             if (n != unique.size() || n < 150 || n > 200) throw new AssertionError(id + " " + n + " unique " + unique.size());
             min = Math.min(min, n); max = Math.max(max, n); total += n;
         }

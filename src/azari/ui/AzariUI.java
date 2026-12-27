@@ -133,7 +133,7 @@ public class AzariUI {
                     var ai = mod.ai();
                     if (ai == null) return;
                     if (ai.following()) ai.release();
-                    else if (!ai.askFollow()) ui.showInfoFade("@azari.say.tooTired.button");
+                    else if (!ai.askFollow(null)) ui.showInfoFade("@azari.say.tooTired.button");
                 }).checked(b -> mod.ai() != null && mod.ai().following());
             }).row();
 

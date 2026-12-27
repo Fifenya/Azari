@@ -41,6 +41,13 @@ public class AzariAI extends AIController {
     private final ObjectMap<Building, Long> reported = new ObjectMap<>();
     /** О чём был последний доклад: к нему относятся «молодец» и «не то». */
     public Task lastReport;
+    /** Стройка по просьбе важнее прочих дел. */
+    private boolean ordered;
+    /** Работа по просьбе (ремонт, патроны) и сколько ещё её делать. */
+    private Task orderTask;
+    private float orderTime;
+    /** За кем идёт (null — за хозяином). */
+    private Player leader;
 
     public final Mind mind = new Mind();
     public Pastime pastime = Pastime.stroll;
@@ -65,6 +72,20 @@ public class AzariAI extends AIController {
 
         buildCooldown -= Time.delta;
         if ((reportCooldown -= Time.delta) <= 0f) report(mod);
+
+        orderTime -= Time.delta;
+
+        // на поводке у малознакомого вырывается
+        Player holder = mod.leash.holder;
+        if (holder != null && holder.unit() != null && mod.bond.levelOf(holder) == 0) {
+            unit.mineTile = null;
+            unit.clearBuilding();
+            unit.controlWeapons(false);
+            vec.set(unit).sub(holder.unit()).setLength(prefSpeed());
+            if (vec.len() > 0.01f) unit.movePref(vec);
+            faceMovement();
+            return;
+        }
 
         if ((thinkTime -= Time.delta) <= 0f) {
             thinkTime = 180f;
@@ -133,11 +154,15 @@ public class AzariAI extends AIController {
     private void think(AzariMod mod) {
         mod.scanner.scan(unit.team, unit);
         Task best = Task.follow;
-        if (followTime <= 0f) {
+        if (mod.leash.holder != null) {
+            // на поводке идёт за держащим
+        } else if (orderTask != null && orderTime > 0f && urgency(mod, orderTask) > 0f) {
+            best = orderTask;
+        } else if (followTime <= 0f) {
             float[] mood = mod.progress.brain.predict(mod.observer.features(unit.team, mod.scanner));
             // свои желания: устала, соскучилась или стало любопытно
             float bestScore = mind.energy < 0.15f || (pastime == Pastime.rest && mind.energy < 0.9f) ? 1.2f
-                    : project != null ? 0.75f : mind.social >= 1f ? 0.7f : mind.curiosity >= 1f ? 0.55f : 0.15f;
+                    : project != null ? (ordered ? 5f : 0.75f) : mind.social >= 1f ? 0.7f : mind.curiosity >= 1f ? 0.55f : 0.15f;
             for (Task t : Task.values()) {
                 if (t == Task.follow || !mod.progress.can(t)) continue;
                 float score = urgency(mod, t) * (0.35f + mood[t.ordinal()]) * (t == task ? 1.15f : Mathf.random(0.85f, 1.1f));
@@ -155,8 +180,11 @@ public class AzariAI extends AIController {
     }
 
     /** Игрок зовёт с собой. Уставшая откажется. */
-    public boolean askFollow() {
+    public boolean askFollow(Player who) {
         if (mind.energy < 0.15f) return false;
+        leader = who;
+        orderTask = null;
+        if (project != null) stopProject();
         followTime = 60f * 150f;
         thinkTime = 0f;
         return true;
@@ -177,14 +205,53 @@ public class AzariAI extends AIController {
         return task != Task.follow ? task.title().toLowerCase() : arc.Core.bundle.get("azari.pastime." + (following() ? Pastime.follow : pastime).name());
     }
 
+    /** Ремонт или патроны по просьбе: даже без навыка, но неспешно. */
+    public boolean order(AzariMod mod, Task t) {
+        mod.scanner.scan(unit.team, unit);
+        if (urgency(mod, t) <= 0f) return false;
+        followTime = 0f;
+        orderTask = t;
+        orderTime = 60f * 60f;
+        task = t;
+        focus = null;
+        thinkTime = 180f;
+        return true;
+    }
+
+    /** Расчёт и начало добычи по просьбе. */
+    public Builder.MinePlan mine(AzariMod mod, Item item) {
+        Builder.MinePlan plan = builder.mine(unit, item);
+        if (plan.project != null) begin(mod, plan.project);
+        return plan;
+    }
+
+    public boolean buildTurret(AzariMod mod) {
+        Builder.Project turret = builder.requestedTurret(unit);
+        if (turret == null) return false;
+        begin(mod, turret);
+        return true;
+    }
+
+    private void begin(AzariMod mod, Builder.Project next) {
+        unit.clearBuilding();
+        project = next;
+        ordered = true;
+        followTime = 0f;
+        orderTask = null;
+        task = Task.follow;
+        startProject(mod);
+    }
+
     private Unit friend() {
+        if (mod().leash.holder != null) return mod().leash.holder.unit();
+        if (following() && leader != null && leader.isAdded() && leader.unit() != null) return leader.unit();
         return !headless && player != null && !player.dead() && player.team() == unit.team ? player.unit() : null;
     }
 
     private void freeTime(AzariMod mod) {
         focus = null;
         Unit p = friend();
-        if (following()) {
+        if (following() || mod.leash.holder != null) {
             arrived = false;
             if (p != null) moveTo(p, 48f, 40f);
             return;
@@ -326,6 +393,7 @@ public class AzariAI extends AIController {
     }
 
     public void stopProject() {
+        ordered = false;
         project = null;
         unit.clearBuilding();
         pastimeTime = 0f;
@@ -360,9 +428,11 @@ public class AzariAI extends AIController {
         }
         unit.updateBuilding = true;
         moveTo(next.tile(), 60f, 30f);
+        if (next.tile() == null) finishProject();
     }
 
     private void finishProject() {
+        ordered = false;
         project = null;
         unit.clearBuilding();
         buildCooldown = 60f * Mathf.random(60f, 120f);
@@ -473,7 +543,7 @@ public class AzariAI extends AIController {
         }
         moveTo(focus, 40f, 30f);
         if (unit.within(focus, 70f + focus.hitSize()) && !focus.isHealSuppressed()) {
-            float share = 0.04f * mod.progress.of(Skill.repair) / 60f;
+            float share = 0.04f * Math.max(1, mod.progress.of(Skill.repair)) / 60f;
             focus.heal(focus.maxHealth * share * Time.delta);
             if ((workTime += Time.delta) >= 30f) {
                 workTime = 0f;

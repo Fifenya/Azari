@@ -13,6 +13,9 @@ import azari.ai.AzariAI;
 import azari.ai.Observer;
 import azari.ai.Scanner;
 import azari.chat.Talker;
+import azari.social.Bond;
+import azari.social.Leash;
+import azari.social.Net;
 import azari.ui.AzariUI;
 import azari.update.Updater;
 import mindustry.entities.bullet.BasicBulletType;
@@ -42,6 +45,9 @@ public class AzariMod extends Mod {
     public Updater updater;
     public AzariUI ui;
     public Talker talker;
+    public final Bond bond = new Bond();
+    public final Leash leash = new Leash();
+    private float bondTime, netTime;
     public Unit companion;
 
     private float window, passive, spawnDelay, saveTime;
@@ -60,6 +66,8 @@ public class AzariMod extends Mod {
             drag = 0.05f;
             rotateSpeed = 12f;
             health = 200f;
+            // на миникарте и большой карте её не видно
+            drawMinimap = false;
             hitSize = 8f;
             engineOffset = 6f;
             itemCapacity = 30;
@@ -101,6 +109,8 @@ public class AzariMod extends Mod {
         String version = mods.getMod(AzariMod.class).meta.version;
         updater = new Updater(version);
         talker = new Talker(this);
+        bond.seed(progress.xp);
+        Net.register(this);
         if (!headless) ui = new AzariUI(this);
 
         Events.on(WorldLoadEvent.class, e -> {
@@ -110,6 +120,8 @@ public class AzariMod extends Mod {
             spawnDelay = 60f;
             companion = null;
             talker.reset();
+            leash.reset();
+            netTime = 60f * 2f;
             talker.llm.forget();
         });
         Events.on(BlockBuildEndEvent.class, e -> {
@@ -121,7 +133,10 @@ public class AzariMod extends Mod {
             if (stopped || !e.breaking || headless || player == null || e.unit == null || e.unit != player.unit()) return;
             var block = e.tile.build instanceof mindustry.world.blocks.ConstructBlock.ConstructBuild c ? c.current : e.tile.block();
             AzariAI ai = ai();
-            if (ai != null && ai.builder.mine.contains(e.tile.pos())) ai.removedByPlayer(e.tile.pos());
+            if (ai != null && ai.builder.mine.contains(e.tile.pos())) {
+                bond.change(null, -120f);
+                ai.removedByPlayer(e.tile.pos());
+            }
             else talker.sawBuild(block, e.tile.worldx(), e.tile.worldy(), true);
         });
         Events.on(StateChangeEvent.class, e -> {
@@ -139,7 +154,23 @@ public class AzariMod extends Mod {
         return companion != null && companion.isValid() && companion.controller() instanceof AzariAI a ? a : null;
     }
 
+    /** Время вместе копится и у гостя; он же сообщает своё отношение хосту. */
+    private void together() {
+        if (headless || !state.isGame() || state.isPaused() || state.isEditor()) return;
+        if ((bondTime += Time.delta) >= 60f) {
+            bondTime = 0f;
+            bond.addOwn(1f);
+        }
+        if (net.client() && (netTime -= Time.delta) <= 0f) {
+            // первое сообщение может уйти раньше, чем хост нас примет, поэтому повторяем часто
+            netTime = 60f * 5f;
+            Net.sendBond(bond.own());
+        }
+        if (net.client()) talker.bubbleTime -= Time.delta;
+    }
+
     private void update() {
+        if (!stopped) together();
         // на чужом сервере мод ничего не меняет в мире
         if (stopped || !state.isGame() || state.isPaused() || state.isEditor() || net.client()) return;
 
@@ -149,6 +180,7 @@ public class AzariMod extends Mod {
 
         observer.watch();
         talker.update();
+        leash.update(this);
         if (features == null) {
             scanner.scan(team(), companion);
             features = observer.features(team(), scanner);
@@ -212,17 +244,17 @@ public class AzariMod extends Mod {
     }
 
     /** Имя над головой, как у игрока, и последняя реплика. */
-    private void drawName() {
+    private void drawName(Unit who) {
         Font font = Fonts.outline;
         boolean ints = font.usesIntegerPositions();
         font.setUseIntegerPositions(false);
         font.getData().setScale(0.25f / arc.scene.ui.layout.Scl.scl(1f));
         Draw.z(Layer.playerName);
         font.setColor(Color.valueOf("57cdbe"));
-        font.draw("Azari", companion.x, companion.y + 11f, Align.center);
+        font.draw("Azari", who.x, who.y + 11f, Align.center);
         if (talker.bubbleTime > 0f) {
             font.setColor(Color.white);
-            font.draw(talker.bubble, companion.x - 60f, companion.y + 22f, 120f, Align.center, true);
+            font.draw(talker.bubble, who.x - 60f, who.y + 22f, 120f, Align.center, true);
         }
         font.getData().setScale(1f);
         font.setColor(Color.white);
@@ -232,8 +264,11 @@ public class AzariMod extends Mod {
 
     private void draw() {
         AzariAI ai = ai();
-        if (stopped || ai == null || !state.isGame()) return;
-        drawName();
+        if (stopped || !state.isGame()) return;
+        // у гостя своей Азари нет: подписываем ту, что ведёт хост
+        Unit shown = net.client() ? Groups.unit.find(u -> u.type == companionType) : companion;
+        if (shown != null && shown.isValid()) drawName(shown);
+        if (ai == null) return;
         // обводит то, о чём только что сообщила
         Draw.z(Layer.overlayUI);
         ai.eachReported(b -> {
