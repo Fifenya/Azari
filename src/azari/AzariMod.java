@@ -19,7 +19,6 @@ import azari.social.Leash;
 import azari.social.Net;
 import azari.ui.AzariUI;
 import azari.update.Updater;
-import mindustry.entities.bullet.BasicBulletType;
 import mindustry.game.EventType.*;
 import mindustry.game.Team;
 import mindustry.gen.*;
@@ -27,7 +26,6 @@ import mindustry.graphics.Layer;
 import mindustry.graphics.Pal;
 import mindustry.mod.Mod;
 import mindustry.type.UnitType;
-import mindustry.type.Weapon;
 
 import static mindustry.Vars.*;
 
@@ -36,7 +34,6 @@ public class AzariMod extends Mod {
     private static final float WINDOW = 300f;
 
     public static AzariMod instance;
-    public static UnitType companionType;
     /** true после установки обновления: старый код больше ничего не делает до перезапуска. */
     public static boolean stopped;
 
@@ -59,67 +56,7 @@ public class AzariMod extends Mod {
     @Override
     public void loadContent() {
         Look.load();
-        companionType = new UnitType("companion") {
-            @Override
-            public void update(Unit unit) {
-                super.update(unit);
-                Look.update(unit);
-            }
-
-            @Override
-            public void draw(Unit unit) {
-                super.draw(unit);
-                Look.drawHat(unit);
-            }
-        {
-            constructor = UnitEntity::create;
-            controller = u -> new AzariAI();
-            flying = true;
-            lowAltitude = true;
-            speed = 2.6f;
-            accel = 0.08f;
-            drag = 0.05f;
-            rotateSpeed = 12f;
-            health = 200f;
-            // на миникарте и большой карте её не видно
-            drawMinimap = false;
-            hitSize = 8f;
-            engineOffset = 6f;
-            itemCapacity = 30;
-            mineTier = 1;
-            mineSpeed = 3.5f;
-            buildSpeed = 0.6f;
-            fogRadius = 0f;
-            // помощник, а не боевая единица: в него не стреляют и им нельзя управлять
-            isEnemy = false;
-            useUnitCap = false;
-            targetable = false;
-            hittable = false;
-            playerControllable = false;
-            logicControllable = false;
-            allowedInPayloads = false;
-            createWreck = false;
-            createScorch = false;
-            hidden = true;
-            alwaysUnlocked = true;
-            engineColor = Look.TEAL;
-            trailColor = Look.TEAL;
-            trailLength = 7;
-
-            weapons.add(new Weapon() {{
-                x = 0f;
-                y = 2f;
-                mirror = false;
-                reload = 25f;
-                bullet = new BasicBulletType(3f, 9f) {{
-                    lifetime = 50f;
-                    buildingDamageMultiplier = 0.1f;
-                    frontColor = Color.white;
-                    backColor = trailColor = Look.TEAL;
-                    hitColor = Look.TEAL;
-                }};
-            }});
-        }};
+        Content.load();
     }
 
     @Override
@@ -230,14 +167,29 @@ public class AzariMod extends Mod {
         }
     }
 
+    private UnitType type() {
+        return Content.units[progress.tier - 1];
+    }
+
+    /** Перерождение в следующее поколение прямо в реконструкторе. */
+    public void evolve() {
+        progress.tier = Math.min(Content.TIERS, progress.tier + 1);
+        progress.save();
+        Unit old = companion;
+        companion = type().spawn(team(), old.x, old.y);
+        old.remove();
+        if (!headless) Look.appear.at(companion.x, companion.y);
+        talker.report("upgradeDone", progress.tier);
+    }
+
     private void keepCompanion() {
         if (companion != null && companion.isValid() && companion.team == team()) return;
         companion = null;
         // копии из сохранения карты убираем, чтобы Азари был один
-        Groups.unit.copy(new arc.struct.Seq<>()).each(u -> u.type == companionType, Unitc::remove);
+        Groups.unit.copy(new arc.struct.Seq<>()).each(u -> Content.isCompanion(u.type), Unitc::remove);
         var core = team().core();
         if (core == null) return;
-        companion = companionType.spawn(team(), core.x + 16f, core.y + 16f);
+        companion = type().spawn(team(), core.x + 16f, core.y + 16f);
         if (!headless) Look.appear.at(companion.x, companion.y);
         talker.reply(talker.line("join"));
     }
@@ -295,7 +247,7 @@ public class AzariMod extends Mod {
         AzariAI ai = ai();
         if (stopped || !state.isGame()) return;
         // у гостя своей Азари нет: подписываем ту, что ведёт хост
-        Unit shown = net.client() ? Groups.unit.find(u -> u.type == companionType) : companion;
+        Unit shown = net.client() ? Groups.unit.find(u -> Content.isCompanion(u.type)) : companion;
         if (shown != null && shown.isValid()) drawName(shown);
         if (ai == null) return;
         // обводит то, о чём только что сообщила

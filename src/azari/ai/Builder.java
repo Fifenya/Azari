@@ -30,6 +30,8 @@ public class Builder {
 
     public static class Project {
         public final boolean turret;
+        /** Линия по просьбе или улучшение. */
+        public boolean factory;
         /** Это доска с отчётом. */
         public boolean note;
         /** Ещё не построенные блоки по порядку. */
@@ -61,6 +63,7 @@ public class Builder {
 
     /** Проект принят к работе. */
     public void started(Project project) {
+        if (project.factory || project.note) return;
         if (project.turret) turrets++;
         else drills++;
     }
@@ -80,7 +83,7 @@ public class Builder {
     }
 
     /** Свободно ли место: можно строить, игрок сюда не целится и раньше не сносил. */
-    private boolean free(Unit unit, Block block, int x, int y) {
+    boolean free(Unit unit, Block block, int x, int y) {
         if (!Build.validPlace(block, unit.team, x, y, 0)) return false;
         int low = -(block.size - 1) / 2, high = block.size / 2;
         for (int dx = low; dx <= high; dx++) {
@@ -97,13 +100,16 @@ public class Builder {
     }
 
     /** Нет ли рядом чужих построек, чтобы не лить ресурсы в линии игрока. */
+    /** Уже стоящий потребитель, к которому как раз ведётся труба. */
+    Building feeding;
+
     private boolean alone(int x, int y, Block block) {
         int low = -(block.size - 1) / 2 - 1, high = block.size / 2 + 1;
         for (int dx = low; dx <= high; dx++) {
             for (int dy = low; dy <= high; dy++) {
                 if ((dx == low || dx == high) && (dy == low || dy == high)) continue;
                 Building b = world.build(x + dx, y + dy);
-                if (b != null && !(b.block instanceof mindustry.world.blocks.storage.CoreBlock)) return false;
+                if (b != null && b != feeding && !(b.block instanceof mindustry.world.blocks.storage.CoreBlock)) return false;
             }
         }
         return true;
@@ -198,7 +204,7 @@ public class Builder {
         return (alongX && (y == drill.y - 1 || y == drill.y + 2)) || (alongY && (x == drill.x - 1 || x == drill.x + 2));
     }
 
-    private String missing(Building core, Seq<BuildPlan> plans) {
+    String missing(Building core, Seq<BuildPlan> plans) {
         if (state.rules.infiniteResources || core.team.rules().infiniteResources) return "";
         arc.struct.ObjectIntMap<Item> need = new arc.struct.ObjectIntMap<>();
         for (BuildPlan p : plans) {
@@ -342,7 +348,7 @@ public class Builder {
     }
 
     /** Клеток нужной руды под буром; 0, если он стал бы копать что-то другое. */
-    private int covered(int x, int y, Item item) {
+    int covered(int x, int y, Item item) {
         int wanted = 0, other = 0;
         for (int dx = 0; dx < 2; dx++) {
             for (int dy = 0; dy < 2; dy++) {
@@ -491,10 +497,14 @@ public class Builder {
     }
 
     private boolean passable(Unit unit, Building core, int x, int y) {
-        return free(unit, Blocks.conveyor, x, y) && alone(x, y, Blocks.conveyor);
+        return passable(unit, core, Blocks.conveyor, x, y);
     }
 
-    private static int rotation(int dx, int dy) {
+    boolean passable(Unit unit, Building core, Block belt, int x, int y) {
+        return free(unit, belt, x, y) && alone(x, y, belt);
+    }
+
+    static int rotation(int dx, int dy) {
         return dx > 0 ? 0 : dy > 0 ? 1 : dx < 0 ? 2 : 3;
     }
 

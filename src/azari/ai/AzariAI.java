@@ -7,6 +7,10 @@ import arc.struct.ObjectMap;
 import arc.struct.Seq;
 import arc.util.Time;
 import azari.AzariMod;
+import azari.Content;
+import azari.Look;
+import azari.Tiers;
+import azari.Upgrader;
 import azari.Skill;
 import azari.Task;
 import mindustry.content.Blocks;
@@ -55,6 +59,11 @@ public class AzariAI extends AIController {
     private float orderTime;
     /** За кем идёт (null — за хозяином). */
     private Player leader;
+    /** Реконструктор, в который она сейчас летит. */
+    public Upgrader.UpgraderBuild upgrading;
+    private float upgradeTime, upgradeCheck = 60f * 15f;
+    private long waitSaid;
+    private Factory factory;
 
     public final Mind mind = new Mind();
     public Pastime pastime = Pastime.stroll;
@@ -81,6 +90,14 @@ public class AzariAI extends AIController {
         }
 
         buildCooldown -= Time.delta;
+        if ((upgradeCheck -= Time.delta) <= 0f) {
+            upgradeCheck = 60f * 5f;
+            lookForUpgrade(mod);
+        }
+        if (upgrading != null && mod.leash.holder == null) {
+            upgrade(mod);
+            return;
+        }
         if ((reportCooldown -= Time.delta) <= 0f) report(mod);
 
         orderTime -= Time.delta;
@@ -242,6 +259,79 @@ public class AzariAI extends AIController {
         return true;
     }
 
+    private Factory factory() {
+        if (factory == null) factory = new Factory(builder);
+        return factory;
+    }
+
+    public Factory.Result produce(AzariMod mod, Item item) {
+        return run(mod, factory().produce(unit, item));
+    }
+
+    public Factory.Result power(AzariMod mod) {
+        return run(mod, factory().power(unit));
+    }
+
+    public Factory.Result liquid(AzariMod mod, mindustry.type.Liquid liquid) {
+        return run(mod, factory().liquid(unit, liquid));
+    }
+
+    /** Улучшение конвейеров по просьбе; в result.detail — сколько штук. */
+    public Factory.Result upgradeBelts(AzariMod mod) {
+        Factory.Result result = factory().upgradeBelts(unit, 200, b -> true);
+        if (result.project != null) result.detail = String.valueOf(result.project.left.size);
+        return run(mod, result);
+    }
+
+    private Factory.Result run(AzariMod mod, Factory.Result result) {
+        if (result.project != null) begin(mod, result.project);
+        return result;
+    }
+
+    private void lookForUpgrade(AzariMod mod) {
+        int next = mod.progress.tier + 1;
+        if (upgrading != null || next > Content.TIERS || !Tiers.lacking(mod.progress, next).isEmpty()) return;
+        Upgrader.UpgraderBuild found = null, waiting = null;
+        for (Building b : unit.team.data().buildings) {
+            if (!(b instanceof Upgrader.UpgraderBuild u) || ((Upgrader) b.block).tier != next) continue;
+            if (u.ready()) found = u;
+            else waiting = u;
+        }
+        if (found != null) {
+            upgrading = found;
+            upgradeTime = 0f;
+            stopProject();
+            unit.mineTile = null;
+            unit.controlWeapons(false);
+            mod.talker.report("upgradeGo", next);
+        } else if (waitSaid == 0L || Time.timeSinceMillis(waitSaid) > 10 * 60 * 1000L) {
+            // напоминает редко: чего ждёт реконструктор или что его ещё нет
+            waitSaid = Time.millis();
+            String lack = waiting != null ? waiting.lacking() : Content.reconstructors[next - 2].localizedName;
+            mod.talker.report("upgradeWait", next, lack);
+        }
+    }
+
+    private void upgrade(AzariMod mod) {
+        if (!upgrading.isValid() || !upgrading.ready()) {
+            upgrading = null;
+            return;
+        }
+        if (!unit.within(upgrading, 6f)) {
+            moveTo(upgrading, 1f, 30f);
+            faceMovement();
+            return;
+        }
+        unit.vel.scl(0.8f);
+        unit.rotation += 6f * Time.delta;
+        if (Mathf.chanceDelta(0.2)) Look.work.at(upgrading.x + Mathf.range(10f), upgrading.y + Mathf.range(10f));
+        if ((upgradeTime += Time.delta) >= 60f * 4f) {
+            upgrading.spend();
+            upgrading = null;
+            mod.evolve();
+        }
+    }
+
     private void begin(AzariMod mod, Builder.Project next) {
         unit.clearBuilding();
         project = next;
@@ -317,6 +407,14 @@ public class AzariAI extends AIController {
         side = Mathf.random(360f);
         pastimeTime = 60f * Mathf.random(15f, 35f);
         Building core = unit.closestCore();
+        if (project == null && buildCooldown <= 0f && core != null && core.items.get(mindustry.content.Items.titanium) >= 300
+                && arc.Core.settings.getBool("azari-build", true)) {
+            Factory.Result belts = factory().upgradeBelts(unit, 20, b -> builder.mine.contains(b.tile.pos()));
+            if (belts.project != null) {
+                project = belts.project;
+                mod.talker.report("beltUpgrade", project.left.size);
+            }
+        }
         if (mind.energy >= 0.3f && (project != null || buildCooldown <= 0f) && startProject(mod)) return;
         if (buildCooldown <= 0f) buildCooldown = 60f * 30f; // сейчас строить нечего
         if (mind.energy < 0.5f && core != null) {
@@ -424,7 +522,7 @@ public class AzariAI extends AIController {
             project = builder.plan(unit, mod.progress.can(Task.ammo));
             if (project == null) return false;
             builder.started(project);
-            if (!project.note) mod.talker.report(project.turret ? "buildTurret" : "buildDrill");
+            if (!project.note && !project.factory) mod.talker.report(project.turret ? "buildTurret" : "buildDrill");
         }
         pastime = Pastime.build;
         pastimeTime = 60f * 90f;
@@ -455,7 +553,7 @@ public class AzariAI extends AIController {
         if (project == null || project.left.isEmpty()) {
             if (project != null) {
                 if (project.note) mod.talker.report("reportReady", Point2.x(reportPos), Point2.y(reportPos));
-                else mod.talker.report("buildDone");
+                else mod.talker.report(project.factory ? "factoryDone" : "buildDone");
             }
             finishProject();
             return;
@@ -587,7 +685,7 @@ public class AzariAI extends AIController {
         }
         moveTo(focus, 40f, 30f);
         if (unit.within(focus, 70f + focus.hitSize()) && !focus.isHealSuppressed()) {
-            float share = 0.04f * Math.max(1, mod.progress.of(Skill.repair)) / 60f;
+            float share = 0.04f * Math.max(1, mod.progress.of(Skill.repair)) * (1f + 0.5f * (mod.progress.tier - 1)) / 60f;
             focus.heal(focus.maxHealth * share * Time.delta);
             if ((workTime += Time.delta) >= 30f) {
                 workTime = 0f;
@@ -622,7 +720,7 @@ public class AzariAI extends AIController {
     }
 
     private Teamc enemyNear(AzariMod mod) {
-        float range = (20 + 10 * mod.progress.of(Skill.fight)) * tilesize;
+        float range = (20 + 10 * mod.progress.of(Skill.fight) + 4 * (mod.progress.tier - 1)) * tilesize;
         return Units.closestTarget(unit.team, unit.x, unit.y, range, Unitc::isValid, b -> false);
     }
 

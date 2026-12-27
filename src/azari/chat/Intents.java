@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /** Разбор сообщений игрока по ключевым словам. Не зависит от игры. */
 public class Intents {
     public enum Intent {
-        teach, report, mine, turret, fix, feed, info, follow, free, build, stopBuild, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
+        teach, report, belts, power, liquid, make, evolve, mine, turret, fix, feed, info, follow, free, build, stopBuild, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
     }
 
     /** «запомни: вопрос = ответ» */
@@ -47,6 +47,24 @@ public class Intents {
         return null;
     }
 
+    private static final String[][] PRODUCTS = {
+            {"graphite", "графит", "graphite"}, {"metaglass", "метастекл", "стекл", "metaglass"}, {"silicon", "кремн", "silicon"},
+            {"plastanium", "пластан", "plastanium"}, {"phase-fabric", "фазов", "phase"}, {"surge-alloy", "кинетич", "сплав", "surge"},
+            {"pyratite", "пиротит", "пиратит", "pyratite"}, {"blast-compound", "взрывч", "взрывоопасн", "blast"}, {"spore-pod", "спор", "spore"},
+            {"azari-azarite", "азарит", "azarite"}};
+
+    private static final String WANT = ".*(сделай|построй|поставь|налад|нужен|нужна|нужно|произв|проведи|подведи|дай |make|build|produce|need).*";
+
+    /** Что просят производить: внутреннее имя предмета или null. */
+    public static String product(String text) {
+        String s = " " + normalize(text) + " ";
+        if (s.matches(" (что|зачем|сколько|как|почему|what|why|how) .*") || !s.matches(WANT + "|.*(производств|завод|линию|production|factory).*")) return null;
+        for (String[] p : PRODUCTS) {
+            for (int i = 1; i < p.length; i++) if (s.contains(" " + p[i])) return p[0];
+        }
+        return null;
+    }
+
     /** Ответ «да» (1), «нет» (-1) или ни то ни другое (0). */
     public static int yesNo(String text) {
         String s = " " + normalize(text) + " ";
@@ -66,6 +84,11 @@ public class Intents {
         String s = " " + normalize(text) + " ";
         if (has(s, "не ходи за", "свободна", "отдыхай", "гуляй", "отстань", "dont follow", "don t follow", "stop following", "you are free")) return Intent.free;
         if (has(s, " отчет", "анализ", " report ")) return Intent.report;
+        if (has(s, "улучши конвей", "титановые конвей", "обнови конвей", "upgrade convey", "titanium convey")) return Intent.belts;
+        if (has(s, "улучшись", "эволюц", "реконструктор", "evolve", "upgrade yourself", "reconstructor")) return Intent.evolve;
+        if (s.matches(WANT) && has(s, " электри", " энерги", " power ", "electricity")) return Intent.power;
+        if (s.matches(WANT) && has(s, " вод", " нефт", " water ", " oil ")) return Intent.liquid;
+        if (product(text) != null) return Intent.make;
         if (ore(text) != null) return Intent.mine;
         if (has(s, "постав турел", "построй турел", "сделай турел", "нужна турел", "сделай оборон", "build a turret", "build turret")) return Intent.turret;
         if (has(s, "почини", "отремонтируй", " чини ", "repair", " fix ")) return Intent.fix;

@@ -21,6 +21,13 @@ public class IntentsTest {
         check("что такое свинец", Intent.info);
         check("построй турель", Intent.turret);
         check("сделай отчёт", Intent.report);
+        check("сделай графит", Intent.make);
+        check("нужен кинетический сплав", Intent.make);
+        check("сделай добычу свинца", Intent.mine);
+        check("проведи электричество", Intent.power);
+        check("подведи воду", Intent.liquid);
+        check("улучши конвейеры", Intent.belts);
+        check("улучшись", Intent.evolve);
         check("почини базу", Intent.fix);
         check("принеси патроны", Intent.feed);
         if (!"lead".equals(Intents.ore("Сделай добычу свинца"))) throw new AssertionError("lead");

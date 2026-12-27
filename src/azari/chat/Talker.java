@@ -231,6 +231,31 @@ public class Talker {
         return line("info", best.localizedName, said.isEmpty() ? Core.bundle.get("azari.noFacts") : said);
     }
 
+    private String work(AzariAI ai, Intents.Intent intent, String text) {
+        azari.ai.Factory.Result result;
+        String name = "";
+        if (intent == Intents.Intent.make) {
+            var item = content.item(Intents.product(text));
+            name = item.localizedName;
+            result = ai.produce(mod, item);
+        } else if (intent == Intents.Intent.power) {
+            result = ai.power(mod);
+        } else if (intent == Intents.Intent.liquid) {
+            var liquid = Intents.normalize(text).matches(".*(нефт|oil).*") ? mindustry.content.Liquids.oil : mindustry.content.Liquids.water;
+            name = liquid.localizedName;
+            result = ai.liquid(mod, liquid);
+        } else {
+            result = ai.upgradeBelts(mod);
+        }
+        if (result.project == null) return line(result.problem, result.detail);
+        return switch (intent) {
+            case make -> line("factoryStart", name);
+            case power -> line("powerStart");
+            case liquid -> line("liquidStart", name);
+            default -> line("beltUpgrade", result.detail);
+        };
+    }
+
     public void say(String text) {
         cooldown = quiet();
         showBubble(text);
@@ -333,6 +358,21 @@ public class Talker {
                 Core.settings.put("azari-build", false);
                 ai.stopProject();
                 answer(text, from, line("noBuild"));
+            }
+            case make, power, liquid, belts -> {
+                if (!owner) {
+                    answer(text, from, line("notYou"));
+                    return;
+                }
+                reply(work(ai, intent, text)); // точные названия и числа — без пересказа ИИ
+            }
+            case evolve -> {
+                int next = mod.progress.tier + 1;
+                if (next > azari.Content.TIERS) answer(text, from, line("upgradeDone", mod.progress.tier));
+                else {
+                    String lack = azari.Tiers.lacking(mod.progress, next);
+                    reply(lack.isEmpty() ? line("upgradeWait", next, azari.Content.reconstructors[next - 2].localizedName) : line("upgradeLocked", next, lack));
+                }
             }
             case report -> {
                 if (!ai.analyse(mod, true)) answer(text, from, line("nothingToDo"));

@@ -14,6 +14,8 @@ public class Progress {
     public final Brain brain = new Brain(System.nanoTime());
     public final int[] levels = new int[Skill.values().length];
     public int xp;
+    /** Поколение Азари, 1..5. */
+    public int tier = 1;
 
     public static int xpForLevel(int level) {
         return 10 * level * (level + 3); // 40, 100, 180, 280...
@@ -68,6 +70,7 @@ public class Progress {
             out.writeInt(levels.length);
             for (int v : levels) out.writeInt(v);
             brain.write(out);
+            out.writeInt(tier);
             Core.settings.put(KEY, bytes.toByteArray());
         } catch (IOException e) {
             Log.err("[Azari] save failed", e);
@@ -87,6 +90,8 @@ public class Progress {
                 if (i < levels.length) levels[i] = v;
             }
             brain.read(in);
+            // в сохранениях до 1.6 поколения нет
+            if (in.available() >= 4) tier = Math.max(1, Math.min(Content.TIERS, in.readInt()));
         } catch (IOException e) {
             Log.err("[Azari] load failed", e);
         }
@@ -94,6 +99,7 @@ public class Progress {
 
     public void reset() {
         xp = 0;
+        tier = 1;
         java.util.Arrays.fill(levels, 0);
         brain.reset();
         save();

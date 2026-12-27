@@ -141,6 +141,13 @@ public class AzariUI {
 
             t.button("@azari.ai.title", Icon.chat, this::showAi).height(46f).row();
             t.label(() -> {
+                int next = mod.progress.tier + 1;
+                String head = Core.bundle.format("azari.tier", mod.progress.tier);
+                if (next > azari.Content.TIERS) return head;
+                String lack = azari.Tiers.lacking(mod.progress, next);
+                return head + "  →  T" + next + ": " + (lack.isEmpty() ? azari.Content.reconstructors[next - 2].localizedName : lack);
+            }).wrap().color(Pal.accent).row();
+            t.label(() -> {
                 var ai = mod.ai();
                 return ai == null || ai.analysis.isEmpty() ? "" : ai.analysis;
             }).wrap().row();
