@@ -41,6 +41,8 @@ public class AzariUI {
                 t.checkPref("azari-autocheck", true);
                 t.checkPref("azari-talk", true);
                 t.checkPref("azari-build", true);
+                t.checkPref("azari-chatty", false);
+                t.checkPref("azari-hat", true);
                 t.button("@azari.ai.title", Icon.chat, this::showAi).width(300f).height(50f).padTop(10f).row();
                 t.button("@azari.open", Icon.units, this::show).width(300f).height(50f).padTop(10f).row();
             });
@@ -138,6 +140,10 @@ public class AzariUI {
             }).row();
 
             t.button("@azari.ai.title", Icon.chat, this::showAi).height(46f).row();
+            t.label(() -> {
+                var ai = mod.ai();
+                return ai == null || ai.analysis.isEmpty() ? "" : ai.analysis;
+            }).wrap().row();
 
             t.add("@azari.skills").color(Pal.accent).padTop(10f).row();
             for (Skill s : Skill.values()) {

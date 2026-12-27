@@ -10,6 +10,7 @@ import arc.util.Align;
 import mindustry.ui.Fonts;
 import arc.util.Time;
 import azari.ai.AzariAI;
+import azari.ai.Monitor;
 import azari.ai.Observer;
 import azari.ai.Scanner;
 import azari.chat.Talker;
@@ -47,7 +48,8 @@ public class AzariMod extends Mod {
     public Talker talker;
     public final Bond bond = new Bond();
     public final Leash leash = new Leash();
-    private float bondTime, netTime;
+    private float bondTime, netTime, sampleTime;
+    public final Monitor monitor = new Monitor();
     public Unit companion;
 
     private float window, passive, spawnDelay, saveTime;
@@ -56,7 +58,20 @@ public class AzariMod extends Mod {
 
     @Override
     public void loadContent() {
-        companionType = new UnitType("companion") {{
+        Look.load();
+        companionType = new UnitType("companion") {
+            @Override
+            public void update(Unit unit) {
+                super.update(unit);
+                Look.update(unit);
+            }
+
+            @Override
+            public void draw(Unit unit) {
+                super.draw(unit);
+                Look.drawHat(unit);
+            }
+        {
             constructor = UnitEntity::create;
             controller = u -> new AzariAI();
             flying = true;
@@ -87,6 +102,9 @@ public class AzariMod extends Mod {
             createScorch = false;
             hidden = true;
             alwaysUnlocked = true;
+            engineColor = Look.TEAL;
+            trailColor = Look.TEAL;
+            trailLength = 7;
 
             weapons.add(new Weapon() {{
                 x = 0f;
@@ -96,6 +114,9 @@ public class AzariMod extends Mod {
                 bullet = new BasicBulletType(3f, 9f) {{
                     lifetime = 50f;
                     buildingDamageMultiplier = 0.1f;
+                    frontColor = Color.white;
+                    backColor = trailColor = Look.TEAL;
+                    hitColor = Look.TEAL;
                 }};
             }});
         }};
@@ -104,6 +125,7 @@ public class AzariMod extends Mod {
     @Override
     public void init() {
         instance = this;
+        scanner.monitor = monitor;
         progress.load();
         lastLevel = progress.level();
         String version = mods.getMod(AzariMod.class).meta.version;
@@ -121,6 +143,7 @@ public class AzariMod extends Mod {
             companion = null;
             talker.reset();
             leash.reset();
+            monitor.reset();
             netTime = 60f * 2f;
             talker.llm.forget();
         });
@@ -134,7 +157,8 @@ public class AzariMod extends Mod {
             var block = e.tile.build instanceof mindustry.world.blocks.ConstructBlock.ConstructBuild c ? c.current : e.tile.block();
             AzariAI ai = ai();
             if (ai != null && ai.builder.mine.contains(e.tile.pos())) {
-                bond.change(null, -120f);
+                // прочитанный отчёт убрать — не обида
+                if (e.tile.block() != mindustry.content.Blocks.message) bond.change(null, -120f);
                 ai.removedByPlayer(e.tile.pos());
             }
             else talker.sawBuild(block, e.tile.worldx(), e.tile.worldy(), true);
@@ -180,6 +204,10 @@ public class AzariMod extends Mod {
 
         observer.watch();
         talker.update();
+        if ((sampleTime += Time.delta) >= 120f) {
+            sampleTime = 0f;
+            monitor.sample(team(), companion);
+        }
         leash.update(this);
         if (features == null) {
             scanner.scan(team(), companion);
@@ -210,6 +238,7 @@ public class AzariMod extends Mod {
         var core = team().core();
         if (core == null) return;
         companion = companionType.spawn(team(), core.x + 16f, core.y + 16f);
+        if (!headless) Look.appear.at(companion.x, companion.y);
         talker.reply(talker.line("join"));
     }
 

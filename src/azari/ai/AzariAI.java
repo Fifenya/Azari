@@ -1,6 +1,7 @@
 package azari.ai;
 
 import arc.math.Mathf;
+import arc.math.geom.Point2;
 import arc.math.geom.Vec2;
 import arc.struct.ObjectMap;
 import arc.struct.Seq;
@@ -8,6 +9,7 @@ import arc.util.Time;
 import azari.AzariMod;
 import azari.Skill;
 import azari.Task;
+import mindustry.content.Blocks;
 import mindustry.content.Fx;
 import mindustry.content.Items;
 import mindustry.entities.Units;
@@ -41,6 +43,11 @@ public class AzariAI extends AIController {
     private final ObjectMap<Building, Long> reported = new ObjectMap<>();
     /** О чём был последний доклад: к нему относятся «молодец» и «не то». */
     public Task lastReport;
+    /** Последний отчёт о производстве. */
+    public String analysis = "";
+    private String lastFacts = "";
+    private long lastAnalysis;
+    private int reportPos = -1;
     /** Стройка по просьбе важнее прочих дел. */
     private boolean ordered;
     /** Работа по просьбе (ремонт, патроны) и сколько ещё её делать. */
@@ -55,6 +62,9 @@ public class AzariAI extends AIController {
     private float thinkTime, mineSearchTime, workTime, pastimeTime, followTime;
     private final Vec2 goal = new Vec2();
     private boolean arrived;
+    /** Личное пространство: ближе этого к игроку не подлетает. */
+    private static final float SPACE = 72f;
+    private float side;
     private Tile ore;
     private Item oreItem;
 
@@ -253,7 +263,7 @@ public class AzariAI extends AIController {
         Unit p = friend();
         if (following() || mod.leash.holder != null) {
             arrived = false;
-            if (p != null) moveTo(p, 48f, 40f);
+            if (p != null) moveTo(p, SPACE + 8f, 40f);
             return;
         }
         if (pastime == Pastime.build) {
@@ -263,37 +273,48 @@ public class AzariAI extends AIController {
             }
             pastimeTime = 0f;
         }
+        // не лезет вплотную: слишком близко — отодвигается
+        Building core = unit.closestCore();
+        if (p != null && unit.within(p, SPACE - 16f)) {
+            moveTo(p, SPACE, 20f);
+            return;
+        }
+        if (core != null && unit.within(core, core.hitSize() / 2f + 32f)) {
+            moveTo(core, core.hitSize() / 2f + 48f, 20f);
+            return;
+        }
         if (pastimeTime <= 0f || (pastime == Pastime.stroll && mind.social >= 1f && p != null)) {
             choosePastime(mod, p);
             if (pastime == Pastime.build) return;
         }
 
-        if (pastime == Pastime.visit && p != null) goal.set(p.x, p.y);
-        float near = pastime == Pastime.visit ? 56f : 24f;
-        if (!unit.within(goal, near + 8f)) {
-            moveTo(goal, near, 40f);
+        // в гостях держится сбоку от игрока, а не на нём
+        if (pastime == Pastime.visit && p != null) goal.trns(side, SPACE).add(p.x, p.y);
+        if (!unit.within(goal, 32f)) {
+            moveTo(goal, 8f, 40f);
         } else if (arrived) {
             float t = Time.time / 90f + unit.id;
-            vec.set(goal.x + Mathf.sin(t, 1.3f, 14f), goal.y + Mathf.cos(t, 1.9f, 10f));
+            vec.set(goal.x + Mathf.sin(t, 1.3f, 10f), goal.y + Mathf.cos(t, 1.9f, 8f));
             moveTo(vec, 1f, 40f);
-            if (p != null && unit.within(p, 100f)) unit.lookAt(p);
+            if (p != null && unit.within(p, 110f)) unit.lookAt(p);
             else unit.lookAt(unit.rotation + Mathf.sin(t, 0.7f, 2f));
         } else {
             arrived = true;
             if (pastime == Pastime.visit) {
                 mind.social = 0f;
-                mod.talker.remark("visit", 0.8f);
+                mod.talker.remark("visit", 0.5f);
                 pastimeTime = Math.min(pastimeTime, 60f * 15f);
             } else if (pastime == Pastime.explore) {
                 mind.curiosity = 0f;
                 Building seen = indexer.findTile(unit.team, unit.x, unit.y, 80f, b -> true);
-                if (seen != null) mod.talker.remark("lookAt", 0.5f, seen.block.localizedName);
+                if (seen != null) mod.talker.remark("lookAt", 0.2f, seen.block.localizedName);
             }
         }
     }
 
     private void choosePastime(AzariMod mod, Unit p) {
         arrived = false;
+        side = Mathf.random(360f);
         pastimeTime = 60f * Mathf.random(15f, 35f);
         Building core = unit.closestCore();
         if (mind.energy >= 0.3f && (project != null || buildCooldown <= 0f) && startProject(mod)) return;
@@ -301,7 +322,7 @@ public class AzariAI extends AIController {
         if (mind.energy < 0.5f && core != null) {
             pastime = Pastime.rest;
             pastimeTime = 60f * 40f;
-            goal.set(core.x + Mathf.range(24f), core.y + Mathf.range(24f));
+            goal.trns(Mathf.random(360f), core.hitSize() / 2f + 48f).add(core.x, core.y);
             mod.talker.remark("resting", 0.5f);
         } else if (mind.social >= 1f && p != null) {
             pastime = Pastime.visit;
@@ -330,33 +351,52 @@ public class AzariAI extends AIController {
 
     /** Заметила проблему — сказала в чат и занимается своим дальше. */
     private void report(AzariMod mod) {
-        reportCooldown = 60f * 3f;
-        boolean production = mod.progress.can(Task.production), defense = mod.progress.can(Task.defense);
-        if (!production && !defense) return;
+        reportCooldown = 60f * 5f;
+        analyse(mod, false);
+        if (!mod.progress.can(Task.defense)) return;
         mod.scanner.scan(unit.team, unit);
 
-        Building stalled = production ? fresh(mod.scanner.stalled) : null;
-        Building danger = null;
-        if (defense) {
-            danger = fresh(mod.scanner.damaged);
-            if (danger == null) danger = fresh(mod.scanner.emptyTurrets);
-        }
-        if (stalled != null && danger != null) {
-            // что назвать первым, решает нейросеть
-            float[] mood = mod.progress.brain.predict(mod.observer.features(unit.team, mod.scanner));
-            if (mood[Task.production.ordinal()] > mood[Task.defense.ordinal()]) danger = null;
-            else stalled = null;
-        }
-        Building found = stalled != null ? stalled : danger;
+        Building found = fresh(mod.scanner.damaged.select(mod.monitor::hurt));
+        if (found == null) found = fresh(mod.scanner.emptyTurrets.select(mod.monitor::empty));
         if (found == null) return;
 
         reported.put(found, Time.millis());
-        lastReport = stalled != null ? Task.production : Task.defense;
-        String id = stalled != null ? (found.block instanceof mindustry.world.blocks.production.Drill ? "stalledDrill" : "stalledFactory")
-                : found.damaged() ? "damaged" : "noAmmo";
+        lastReport = Task.defense;
         mod.noticed(found);
-        mod.talker.report(id, found.block.localizedName, found.tileX(), found.tileY());
-        reportCooldown = 60f * 15f;
+        mod.talker.report(found.damaged() ? "damaged" : "noAmmo", found.block.localizedName, found.tileX(), found.tileY());
+        reportCooldown = 60f * 90f;
+    }
+
+    /** Раз в несколько минут подводит итог наблюдениям за производством и записывает его в «Сообщение». */
+    public boolean analyse(AzariMod mod, boolean asked) {
+        if (!asked) {
+            boolean due = mod.monitor.watched >= 90 && (lastAnalysis == 0L || Time.timeSinceMillis(lastAnalysis) > 10 * 60 * 1000L);
+            if (!due || project != null || !mod.progress.can(Task.production)) return false;
+        }
+        String text = mod.monitor.report(Math.max(1, mod.progress.of(Skill.eyesProduction)));
+        if (text == null) return false;
+        lastAnalysis = Time.millis();
+        lastReport = Task.production;
+        // повторять то же самое незачем
+        String facts = text.substring(text.indexOf('\n') + 1);
+        if (!asked && facts.equals(lastFacts)) return false;
+        lastFacts = facts;
+        analysis = text;
+
+        Building board = reportPos == -1 ? null : world.build(reportPos);
+        if (board != null && board.block == Blocks.message && board.team == unit.team) {
+            board.configureAny(text);
+            mod.talker.report("reportReady", board.tileX(), board.tileY());
+            return true;
+        }
+        Builder.Project note = project == null ? builder.note(unit, text) : null;
+        if (note == null) {
+            mod.talker.report("reportNoRes");
+            return true;
+        }
+        reportPos = Point2.pack(note.left.first().x, note.left.first().y);
+        begin(mod, note);
+        return true;
     }
 
     /** Ближайшая проблема, о которой не говорили последние пять минут. */
@@ -374,6 +414,7 @@ public class AzariAI extends AIController {
     public void reset() {
         builder.reset();
         reported.clear();
+        reportPos = -1;
         project = null;
     }
 
@@ -383,7 +424,7 @@ public class AzariAI extends AIController {
             project = builder.plan(unit, mod.progress.can(Task.ammo));
             if (project == null) return false;
             builder.started(project);
-            mod.talker.report(project.turret ? "buildTurret" : "buildDrill");
+            if (!project.note) mod.talker.report(project.turret ? "buildTurret" : "buildDrill");
         }
         pastime = Pastime.build;
         pastimeTime = 60f * 90f;
@@ -412,7 +453,10 @@ public class AzariAI extends AIController {
             } else break;
         }
         if (project == null || project.left.isEmpty()) {
-            if (project != null) mod.talker.report("buildDone");
+            if (project != null) {
+                if (project.note) mod.talker.report("reportReady", Point2.x(reportPos), Point2.y(reportPos));
+                else mod.talker.report("buildDone");
+            }
             finishProject();
             return;
         }
@@ -424,7 +468,7 @@ public class AzariAI extends AIController {
         }
         if (unit.buildPlan() == null || unit.buildPlan().x != next.x || unit.buildPlan().y != next.y) {
             unit.clearBuilding();
-            unit.addBuild(new BuildPlan(next.x, next.y, next.rotation, next.block));
+            unit.addBuild(new BuildPlan(next.x, next.y, next.rotation, next.block, next.config));
         }
         unit.updateBuilding = true;
         moveTo(next.tile(), 60f, 30f);
@@ -454,8 +498,8 @@ public class AzariAI extends AIController {
 
         if (unit.stack.amount >= capacity || (unit.stack.amount > 0 && unit.stack.item != oreItem)) {
             unit.mineTile = null;
-            moveTo(core, 40f, 30f);
-            if (unit.within(core, 80f)) {
+            moveTo(core, core.hitSize() / 2f + 40f, 30f);
+            if (unit.within(core, core.hitSize() / 2f + 56f)) {
                 deposit();
                 mod.reward(Task.supply, 2);
             }
@@ -514,8 +558,8 @@ public class AzariAI extends AIController {
         }
 
         if (unit.stack.amount > 0) deposit();
-        moveTo(core, 40f, 30f);
-        if (!unit.within(core, 80f)) return;
+        moveTo(core, core.hitSize() / 2f + 40f, 30f);
+        if (!unit.within(core, core.hitSize() / 2f + 56f)) return;
 
         Item best = null;
         for (Item item : block.ammoTypes.keys()) {

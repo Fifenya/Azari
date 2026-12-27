@@ -30,6 +30,8 @@ public class Builder {
 
     public static class Project {
         public final boolean turret;
+        /** Это доска с отчётом. */
+        public boolean note;
         /** Ещё не построенные блоки по порядку. */
         public final Seq<BuildPlan> left = new Seq<>();
 
@@ -380,6 +382,25 @@ public class Builder {
                     parent.put(to, pos);
                     queue.addLast(to);
                 }
+            }
+        }
+        return null;
+    }
+
+    /** Блок «Сообщение» с отчётом рядом с ядром, если на него хватает. */
+    public Project note(Unit unit, String text) {
+        Building core = unit.closestCore();
+        Block block = Blocks.message;
+        if (core == null || !Core.settings.getBool("azari-build", true) || !allowed(block)) return null;
+        for (int radius = 4; radius <= 10; radius++) {
+            for (int i = 0; i < 24; i++) {
+                int x = core.tileX() + Mathf.round(Mathf.cosDeg(i * 15f - 90f) * radius);
+                int y = core.tileY() + Mathf.round(Mathf.sinDeg(i * 15f - 90f) * radius);
+                if (!free(unit, block, x, y) || !alone(x, y, block)) continue;
+                Project project = new Project(false);
+                project.note = true;
+                project.left.add(new BuildPlan(x, y, 0, block, text));
+                return missing(core, project.left).isEmpty() ? project : null;
             }
         }
         return null;

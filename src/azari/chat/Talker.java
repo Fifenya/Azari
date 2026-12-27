@@ -24,7 +24,9 @@ import static mindustry.Vars.*;
 public class Talker {
     private static final String TAUGHT = "azari-phrases";
     /** Минимальная пауза между репликами по своей инициативе, в тиках. */
-    private static final float QUIET = 60f * 45f;
+    private static float quiet() {
+        return 60f * (Core.settings.getBool("azari-chatty", false) ? 45f : 180f);
+    }
 
     private final AzariMod mod;
     private final ObjectMap<String, String> taught = new ObjectMap<>();
@@ -230,8 +232,9 @@ public class Talker {
     }
 
     public void say(String text) {
-        cooldown = QUIET;
+        cooldown = quiet();
         showBubble(text);
+        if (!headless && mod.companion != null) azari.Look.speak.at(mod.companion.x, mod.companion.y);
         azari.social.Net.sendBubble(text);
         if (text.contains("?")) {
             asked = topic == null ? "yesno" : topic;
@@ -330,6 +333,9 @@ public class Talker {
                 Core.settings.put("azari-build", false);
                 ai.stopProject();
                 answer(text, from, line("noBuild"));
+            }
+            case report -> {
+                if (!ai.analyse(mod, true)) answer(text, from, line("nothingToDo"));
             }
             case doing -> answer(text, from, line("doing", ai.describe()));
             case where -> answer(text, from, line("where", mod.companion.tileX(), mod.companion.tileY()));

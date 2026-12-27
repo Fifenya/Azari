@@ -74,7 +74,7 @@ public class Leash {
     }
 
     private void react(AzariMod mod, Player who) {
-        nag = 60f * 40f;
+        nag = 60f * 100f;
         String[] ids = {"leashAngry", "leashGrumpy", "leashCalm", "leashHappy"};
         mod.talker.report(ids[mod.bond.levelOf(who)], name(who));
     }

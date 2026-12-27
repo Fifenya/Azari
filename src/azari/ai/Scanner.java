@@ -8,7 +8,6 @@ import mindustry.world.blocks.defense.turrets.ItemTurret;
 import mindustry.world.blocks.defense.turrets.Turret;
 import mindustry.world.blocks.production.Drill;
 import mindustry.world.blocks.production.GenericCrafter;
-import mindustry.world.meta.BlockStatus;
 
 import static mindustry.Vars.*;
 
@@ -16,6 +15,7 @@ import static mindustry.Vars.*;
 public class Scanner {
     public final Seq<Building> stalled = new Seq<>(), emptyTurrets = new Seq<>(), hungryTurrets = new Seq<>(), damaged = new Seq<>();
     public int producers, turrets, total, enemies;
+    public Monitor monitor;
 
     /** Обзор как у игрока с отдалённой камерой: полширины и полвысоты экрана в клетках. */
     public static final float SIGHT_X = 60f * tilesize, SIGHT_Y = 34f * tilesize;
@@ -37,12 +37,10 @@ public class Scanner {
             total++;
             if (b.damaged()) damaged.add(b);
 
-            if (b instanceof Drill.DrillBuild drill) {
+            if (b instanceof Drill.DrillBuild || b.block instanceof GenericCrafter) {
                 producers++;
-                if (drill.dominantItem == null || b.status() == BlockStatus.noInput || b.status() == BlockStatus.noOutput) stalled.add(b);
-            } else if (b.block instanceof GenericCrafter) {
-                producers++;
-                if (b.efficiency <= 0f && b.enabled) stalled.add(b);
+                // стоящим считается только то, что долго не работает
+                if (monitor.stalled(b)) stalled.add(b);
             } else if (b instanceof Turret.TurretBuild turret) {
                 turrets++;
                 if (!turret.hasAmmo()) emptyTurrets.add(b);
