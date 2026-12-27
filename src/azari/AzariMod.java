@@ -191,7 +191,7 @@ public class AzariMod extends Mod {
         if (core == null) return;
         companion = type().spawn(team(), core.x + 16f, core.y + 16f);
         if (!headless) Look.appear.at(companion.x, companion.y);
-        talker.reply(talker.line("join"));
+        talker.reply(talker.line("mode", Mode.current().title()));
     }
 
     public void gain(int amount) {

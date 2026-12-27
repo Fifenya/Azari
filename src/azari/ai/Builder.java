@@ -24,8 +24,6 @@ import static mindustry.Vars.*;
 
 /** Собственные стройки Азари: добыча с конвейером в ядро и небольшой пост обороны. */
 public class Builder {
-    /** Сколько каждого ресурса она обязана оставить в ядре. */
-    private static final int RESERVE = 100;
     private static final int MAX_DRILLS = 4, MAX_TURRETS = 2, MAX_PATH = 40;
 
     public static class Project {
@@ -74,7 +72,7 @@ public class Builder {
         for (BuildPlan p : project.left) {
             for (ItemStack s : p.block.requirements) need.increment(s.item, Mathf.ceil(s.amount * state.rules.buildCostMultiplier));
         }
-        for (var e : need) if (core.items.get(e.key) < e.value + RESERVE) return false;
+        for (var e : need) if (core.items.get(e.key) < e.value + azari.Mode.current().reserve()) return false;
         return true;
     }
 

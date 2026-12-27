@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 /** Разбор сообщений игрока по ключевым словам. Не зависит от игры. */
 public class Intents {
     public enum Intent {
-        teach, report, belts, power, liquid, make, evolve, mine, turret, fix, feed, info, follow, free, build, stopBuild, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
+        teach, mode, rates, powerState, report, belts, power, liquid, make, evolve, mine, turret, fix, feed, info, follow, free, build, stopBuild, doing, where, see, howAreYou, level, who, thanks, praise, scold, help, bye, greet, unknown
     }
 
     /** «запомни: вопрос = ответ» */
@@ -83,6 +83,9 @@ public class Intents {
         if (lesson(text) != null) return Intent.teach;
         String s = " " + normalize(text) + " ";
         if (has(s, "не ходи за", "свободна", "отдыхай", "гуляй", "отстань", "dont follow", "don t follow", "stop following", "you are free")) return Intent.free;
+        if (has(s, "какой режим", "что за режим", "game mode", "what mode")) return Intent.mode;
+        if (has(s, "приток", "в секунду", "поступает", "сколько ресурс", "per second", "income")) return Intent.rates;
+        if (has(s, "что с энерги", "что с электрич", "как энерги", "как там энерги", "как электрич", "power status", "how is power")) return Intent.powerState;
         if (has(s, " отчет", "анализ", " report ")) return Intent.report;
         if (has(s, "улучши конвей", "титановые конвей", "обнови конвей", "upgrade convey", "titanium convey")) return Intent.belts;
         if (has(s, "улучшись", "эволюц", "реконструктор", "evolve", "upgrade yourself", "reconstructor")) return Intent.evolve;

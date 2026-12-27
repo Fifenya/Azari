@@ -28,6 +28,10 @@ public class IntentsTest {
         check("подведи воду", Intent.liquid);
         check("улучши конвейеры", Intent.belts);
         check("улучшись", Intent.evolve);
+        check("какой режим?", Intent.mode);
+        check("какой приток ресурсов", Intent.rates);
+        check("что с энергией?", Intent.powerState);
+        check("нужна энергия", Intent.power);
         check("почини базу", Intent.fix);
         check("принеси патроны", Intent.feed);
         if (!"lead".equals(Intents.ore("Сделай добычу свинца"))) throw new AssertionError("lead");

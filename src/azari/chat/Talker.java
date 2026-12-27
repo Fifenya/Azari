@@ -157,7 +157,7 @@ public class Talker {
         if (core != null) content.items().each(i -> {
             if (core.items.get(i) > 0) items.append(i.localizedName).append(' ').append(core.items.get(i)).append(", ");
         });
-        return Core.bundle.format("azari.ai.system",
+        return Core.bundle.format("azari.ai.mode", azari.Mode.current().title()) + " " + mod.monitor.economy.power() + " " + Core.bundle.format("azari.ai.system",
                 ai == null ? "?" : ai.describe(), ai == null ? 100 : (int) (ai.mind.energy * 100), mod.progress.level(),
                 scan.stalled.size, scan.emptyTurrets.size, scan.damaged.size, scan.enemies, state.wave,
                 items.length() == 0 ? "-" : items.toString(), scripted);
@@ -374,6 +374,12 @@ public class Talker {
                     reply(lack.isEmpty() ? line("upgradeWait", next, azari.Content.reconstructors[next - 2].localizedName) : line("upgradeLocked", next, lack));
                 }
             }
+            case mode -> answer(text, from, line("mode", azari.Mode.current().title()));
+            case rates -> {
+                String rates = mod.monitor.economy.rates(5, false);
+                reply(line("ratesStatus", rates == null ? Core.bundle.get("azari.rates.wait") : rates));
+            }
+            case powerState -> reply(line("powerStatus", mod.monitor.economy.power()));
             case report -> {
                 if (!ai.analyse(mod, true)) answer(text, from, line("nothingToDo"));
             }

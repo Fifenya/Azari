@@ -3,7 +3,7 @@
   "displayName": "Azari",
   "author": "Fifenya",
   "description": "Самообучающийся компаньон: смотрит, как вы играете, и учится помогать. A companion that learns from how you play.",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "minGameVersion": 160,
   "java": true,
   "main": "azari.AzariMod",

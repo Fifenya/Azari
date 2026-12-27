@@ -29,11 +29,13 @@ public class Monitor {
     }
 
     private final ObjectMap<Building, Stat> stats = new ObjectMap<>();
+    public final Economy economy = new Economy();
     /** Замеров всего (по 2 секунды). */
     public int watched;
 
     public void reset() {
         stats.clear();
+        economy.reset();
         watched = 0;
     }
 
@@ -43,6 +45,7 @@ public class Monitor {
 
     public void sample(Team team, Position eyes) {
         watched++;
+        economy.sample(team, eyes);
         for (Building b : team.data().buildings) {
             if (!b.isValid() || !Scanner.sees(eyes, b.x, b.y)) continue;
             boolean turret = b instanceof Turret.TurretBuild;
@@ -105,9 +108,15 @@ public class Monitor {
             }
             if (share < 0.7f) weak.add(b);
         }
-        if (drillCount + factoryCount == 0) return null;
+        String rates = economy.rates(4, true);
+        if (drillCount + factoryCount == 0 && !economy.hasPower() && rates == null) return null;
 
-        StringBuilder out = new StringBuilder(Core.bundle.format("azari.report.title", Math.max(1, watched / 30)));
+        // первая строка показывает свежесть отчёта
+        var now = java.time.LocalTime.now();
+        StringBuilder out = new StringBuilder(Core.bundle.format("azari.report.title",
+                String.format("%02d:%02d", now.getHour(), now.getMinute()), state.wave, Math.max(1, watched / 30)));
+        if (rates != null) out.append('\n').append(rates);
+        if (economy.hasPower()) out.append('\n').append(economy.power());
         if (drillCount > 0) out.append('\n').append(Core.bundle.format("azari.report.drills", Mathf.round(drills * 100 / drillCount), drillCount));
         if (factoryCount > 0) out.append('\n').append(Core.bundle.format("azari.report.factories", Mathf.round(factories * 100 / factoryCount), factoryCount));
         weak.sort(b -> stats.get(b).working / (float) stats.get(b).samples);
@@ -117,8 +126,10 @@ public class Monitor {
             out.append('\n').append(Core.bundle.format(s.starved ? "azari.report.starved" : "azari.report.weak",
                     b.block.localizedName, b.tileX(), b.tileY(), Mathf.round(100f * s.working / s.samples)));
         }
-        if (weak.isEmpty()) out.append('\n').append(Core.bundle.get("azari.report.good"));
+        if (weak.isEmpty() && drillCount + factoryCount > 0) out.append('\n').append(Core.bundle.get("azari.report.good"));
         if (emptyTurrets > 0) out.append('\n').append(Core.bundle.format("azari.report.turrets", emptyTurrets));
-        return out.length() > 400 ? out.substring(0, 400) : out.toString();
+        // блок «Сообщение» вмещает 400 знаков: режем по целым строкам
+        if (out.length() > 400) out.setLength(out.lastIndexOf("\n", 400));
+        return out.toString();
     }
 }

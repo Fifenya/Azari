@@ -9,6 +9,7 @@ import arc.util.Time;
 import azari.AzariMod;
 import azari.Content;
 import azari.Look;
+import azari.Mode;
 import azari.Tiers;
 import azari.Upgrader;
 import azari.Skill;
@@ -62,7 +63,9 @@ public class AzariAI extends AIController {
     /** Реконструктор, в который она сейчас летит. */
     public Upgrader.UpgraderBuild upgrading;
     private float upgradeTime, upgradeCheck = 60f * 15f;
-    private long waitSaid;
+    private long waitSaid, powerSaid;
+    /** Когда составлен последний отчёт. */
+    public long analysedAt;
     private Factory factory;
 
     public final Mind mind = new Mind();
@@ -161,11 +164,12 @@ public class AzariAI extends AIController {
         return switch (t) {
             // надзор — это доклад в чат, а не дежурство возле проблемы
             case production, defense -> 0f;
-            case supply -> unit.closestCore() != null && neededOre() != null ? 0.45f : 0f;
+            case supply -> !state.rules.infiniteResources && unit.closestCore() != null && neededOre() != null ? 0.45f : 0f;
             case ammo -> s.hungryTurrets.any() ? 0.8f + (s.emptyTurrets.any() ? 0.4f : 0f) : 0f;
             case repair -> s.damaged.any() ? 0.9f : 0f;
             case rebuild -> unit.closestCore() != null && seesPlan(data) ? 0.7f : 0f;
-            case fight -> enemyNear(mod) != null ? 1.3f : 0f;
+            // в PvP не воюет за игрока
+            case fight -> !state.rules.pvp && enemyNear(mod) != null ? 1.3f : 0f;
             case follow -> 0.25f;
         };
     }
@@ -407,7 +411,8 @@ public class AzariAI extends AIController {
         side = Mathf.random(360f);
         pastimeTime = 60f * Mathf.random(15f, 35f);
         Building core = unit.closestCore();
-        if (project == null && buildCooldown <= 0f && core != null && core.items.get(mindustry.content.Items.titanium) >= 300
+        boolean initiative = Mode.current().buildsOnHerOwn();
+        if (initiative && project == null && buildCooldown <= 0f && core != null && core.items.get(mindustry.content.Items.titanium) >= 300
                 && arc.Core.settings.getBool("azari-build", true)) {
             Factory.Result belts = factory().upgradeBelts(unit, 20, b -> builder.mine.contains(b.tile.pos()));
             if (belts.project != null) {
@@ -415,7 +420,7 @@ public class AzariAI extends AIController {
                 mod.talker.report("beltUpgrade", project.left.size);
             }
         }
-        if (mind.energy >= 0.3f && (project != null || buildCooldown <= 0f) && startProject(mod)) return;
+        if (mind.energy >= 0.3f && (project != null || (initiative && buildCooldown <= 0f)) && startProject(mod)) return;
         if (buildCooldown <= 0f) buildCooldown = 60f * 30f; // сейчас строить нечего
         if (mind.energy < 0.5f && core != null) {
             pastime = Pastime.rest;
@@ -451,6 +456,14 @@ public class AzariAI extends AIController {
     private void report(AzariMod mod) {
         reportCooldown = 60f * 5f;
         analyse(mod, false);
+        var economy = mod.monitor.economy;
+        if (mod.progress.can(Task.production) && economy.powerShort() && Time.timeSinceMillis(powerSaid) > 5 * 60 * 1000L) {
+            powerSaid = Time.millis();
+            lastReport = Task.production;
+            mod.talker.report("powerLow", economy.satisfaction());
+            reportCooldown = 60f * 30f;
+            return;
+        }
         if (!mod.progress.can(Task.defense)) return;
         mod.scanner.scan(unit.team, unit);
 
@@ -475,21 +488,22 @@ public class AzariAI extends AIController {
         if (text == null) return false;
         lastAnalysis = Time.millis();
         lastReport = Task.production;
-        // повторять то же самое незачем
-        String facts = text.substring(text.indexOf('\n') + 1);
-        if (!asked && facts.equals(lastFacts)) return false;
-        lastFacts = facts;
         analysis = text;
+        analysedAt = lastAnalysis;
+        // доску обновляем всегда, чтобы отчёт был свежим, а пишем в чат, только если изменилось не одни цифры
+        String facts = text.substring(text.indexOf('\n') + 1).replaceAll("[0-9.]+", "");
+        boolean same = !asked && facts.equals(lastFacts);
+        lastFacts = facts;
 
         Building board = reportPos == -1 ? null : world.build(reportPos);
         if (board != null && board.block == Blocks.message && board.team == unit.team) {
             board.configureAny(text);
-            mod.talker.report("reportReady", board.tileX(), board.tileY());
+            if (!same) mod.talker.report("reportReady", board.tileX(), board.tileY());
             return true;
         }
         Builder.Project note = project == null ? builder.note(unit, text) : null;
         if (note == null) {
-            mod.talker.report("reportNoRes");
+            if (!same) mod.talker.report("reportNoRes");
             return true;
         }
         reportPos = Point2.pack(note.left.first().x, note.left.first().y);

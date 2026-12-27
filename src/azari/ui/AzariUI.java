@@ -43,6 +43,7 @@ public class AzariUI {
                 t.checkPref("azari-build", true);
                 t.checkPref("azari-chatty", false);
                 t.checkPref("azari-hat", true);
+                t.sliderPref("azari-chatsize", 100, 50, 130, 10, i -> i + "%");
                 t.button("@azari.ai.title", Icon.chat, this::showAi).width(300f).height(50f).padTop(10f).row();
                 t.button("@azari.open", Icon.units, this::show).width(300f).height(50f).padTop(10f).row();
             });
@@ -149,7 +150,9 @@ public class AzariUI {
             }).wrap().color(Pal.accent).row();
             t.label(() -> {
                 var ai = mod.ai();
-                return ai == null || ai.analysis.isEmpty() ? "" : ai.analysis;
+                if (ai == null || ai.analysis.isEmpty()) return "";
+                long minutes = arc.util.Time.timeSinceMillis(ai.analysedAt) / 60000;
+                return Core.bundle.format("azari.report.age", minutes) + "\n" + ai.analysis;
             }).wrap().row();
 
             t.add("@azari.skills").color(Pal.accent).padTop(10f).row();
