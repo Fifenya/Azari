@@ -77,6 +77,10 @@ public class AzariAI extends AIController {
     /** Личное пространство: ближе этого к игроку не подлетает. */
     private static final float SPACE = 72f;
     private float side;
+    private boolean moving;
+    private final Vec2 safe = new Vec2(), step = new Vec2();
+    /** До этого времени подносить нечего: в ядре только запас. */
+    private long noAmmoUntil;
     private Tile ore;
     private Item oreItem;
 
@@ -139,10 +143,8 @@ public class AzariAI extends AIController {
             default -> freeTime(mod);
         }
 
-        if (task != Task.follow || !arrived || pastime == Pastime.build) {
-            if (!unit.moving()) unit.lookAt(unit.prefRotation());
-            faceMovement();
-        }
+        // поворачивается по движению, только когда действительно летит: на малой скорости это дрожь
+        if (unit.vel.len() > 0.4f) faceMovement();
     }
 
     @Override
@@ -165,7 +167,7 @@ public class AzariAI extends AIController {
             // надзор — это доклад в чат, а не дежурство возле проблемы
             case production, defense -> 0f;
             case supply -> !state.rules.infiniteResources && unit.closestCore() != null && neededOre() != null ? 0.45f : 0f;
-            case ammo -> s.hungryTurrets.any() ? 0.8f + (s.emptyTurrets.any() ? 0.4f : 0f) : 0f;
+            case ammo -> Time.millis() >= noAmmoUntil && s.hungryTurrets.any() ? 0.8f + (s.emptyTurrets.any() ? 0.4f : 0f) : 0f;
             case repair -> s.damaged.any() ? 0.9f : 0f;
             case rebuild -> unit.closestCore() != null && seesPlan(data) ? 0.7f : 0f;
             // в PvP не воюет за игрока
@@ -357,7 +359,14 @@ public class AzariAI extends AIController {
         Unit p = friend();
         if (following() || mod.leash.holder != null) {
             arrived = false;
-            if (p != null) moveTo(p, SPACE + 8f, 40f);
+            if (p != null) {
+                // стоит, пока держится в удобной полосе; иначе идёт на край личного пространства
+                if (unit.within(p, SPACE + 32f)) goTo(unit.x, unit.y);
+                else {
+                    vec.set(unit).sub(p).setLength(SPACE + 8f).add(p);
+                    goTo(vec.x, vec.y);
+                }
+            }
             return;
         }
         if (pastime == Pastime.build) {
@@ -367,16 +376,6 @@ public class AzariAI extends AIController {
             }
             pastimeTime = 0f;
         }
-        // не лезет вплотную: слишком близко — отодвигается
-        Building core = unit.closestCore();
-        if (p != null && unit.within(p, SPACE - 16f)) {
-            moveTo(p, SPACE, 20f);
-            return;
-        }
-        if (core != null && unit.within(core, core.hitSize() / 2f + 32f)) {
-            moveTo(core, core.hitSize() / 2f + 48f, 20f);
-            return;
-        }
         if (pastimeTime <= 0f || (pastime == Pastime.stroll && mind.social >= 1f && p != null)) {
             choosePastime(mod, p);
             if (pastime == Pastime.build) return;
@@ -384,15 +383,9 @@ public class AzariAI extends AIController {
 
         // в гостях держится сбоку от игрока, а не на нём
         if (pastime == Pastime.visit && p != null) goal.trns(side, SPACE).add(p.x, p.y);
-        if (!unit.within(goal, 32f)) {
-            moveTo(goal, 8f, 40f);
-        } else if (arrived) {
-            float t = Time.time / 90f + unit.id;
-            vec.set(goal.x + Mathf.sin(t, 1.3f, 10f), goal.y + Mathf.cos(t, 1.9f, 8f));
-            moveTo(vec, 1f, 40f);
-            if (p != null && unit.within(p, 110f)) unit.lookAt(p);
-            else unit.lookAt(unit.rotation + Mathf.sin(t, 0.7f, 2f));
-        } else {
+        float left = goTo(goal.x, goal.y);
+
+        if (!arrived && left < 32f) {
             arrived = true;
             if (pastime == Pastime.visit) {
                 mind.social = 0f;
@@ -403,7 +396,46 @@ public class AzariAI extends AIController {
                 Building seen = indexer.findTile(unit.team, unit.x, unit.y, 80f, b -> true);
                 if (seen != null) mod.talker.remark("lookAt", 0.2f, seen.block.localizedName);
             }
+        } else if (arrived && !moving) {
+            // на месте не замирает: посматривает на игрока или по сторонам
+            if (p != null && unit.within(p, 110f)) unit.lookAt(p);
+            else unit.lookAt(unit.rotation + Mathf.sin(Time.time / 90f + unit.id, 0.7f, 2f));
         }
+    }
+
+    /** Выносит точку за пределы личного пространства игрока и ядра. */
+    private void keepClear(Vec2 point) {
+        Unit p = friend();
+        Building core = unit.closestCore();
+        // зоны могут пересекаться, поэтому несколько проходов
+        for (int i = 0; i < 6; i++) {
+            if (core != null) pushOut(point, core.x, core.y, core.hitSize() / 2f + 44f);
+            if (p != null) pushOut(point, p.x, p.y, SPACE - 8f);
+        }
+    }
+
+    private void pushOut(Vec2 point, float x, float y, float radius) {
+        if (!point.within(x, y, radius)) return;
+        float dx = point.x - x, dy = point.y - y;
+        float angle = dx * dx + dy * dy < 1f ? side : Mathf.angle(dx, dy);
+        point.trns(angle, radius + 0.5f).add(x, y);
+    }
+
+    /**
+     * Единое движение в свободное время: к безопасной точке с плавным торможением.
+     * Начинает двигаться издалека, а останавливается вплотную — поэтому не дрожит на границе.
+     */
+    private float goTo(float x, float y) {
+        safe.set(x, y);
+        keepClear(safe);
+        float distance = unit.dst(safe);
+        if (moving && distance < 6f) moving = false;
+        else if (!moving && distance > 20f) moving = true;
+        if (moving) {
+            step.set(safe).sub(unit).setLength(prefSpeed() * Mathf.clamp(distance / 56f, 0.1f, 1f));
+            unit.movePref(step);
+        }
+        return distance;
     }
 
     private void choosePastime(AzariMod mod, Unit p) {
@@ -678,7 +710,7 @@ public class AzariAI extends AIController {
             if (core.items.get(item) > RESERVE && (best == null || core.items.get(item) > core.items.get(best))) best = item;
         }
         if (best == null) { // нечем заряжать: не зацикливаемся на этой турели
-            mod.scanner.hungryTurrets.clear();
+            noAmmoUntil = Time.millis() + 30_000L;
             focus = null;
             thinkTime = 0f;
             return;

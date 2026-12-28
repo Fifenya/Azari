@@ -100,6 +100,8 @@ public class Content {
                 buildSpeed = 0.6f + 0.35f * up;
                 fogRadius = 0f;
                 drawMinimap = false;
+                // не толкается с юнитом игрока: иначе физика отпихивает её при сближении
+                physics = false;
                 isEnemy = false;
                 useUnitCap = false;
                 targetable = false;
