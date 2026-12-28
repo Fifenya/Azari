@@ -18,6 +18,8 @@ import mindustry.world.Block;
 import mindustry.world.Build;
 import mindustry.world.Tile;
 import mindustry.world.blocks.defense.turrets.Turret;
+import mindustry.world.blocks.distribution.Conveyor;
+import mindustry.world.blocks.distribution.Junction;
 import mindustry.world.blocks.production.Drill;
 
 import static mindustry.Vars.*;
@@ -98,6 +100,61 @@ public class Builder {
     }
 
     /** Нет ли рядом чужих построек, чтобы не лить ресурсы в линии игрока. */
+    /** Соседняя лента или перекрёсток, которые ничего не высыплют на клетку (x, y). */
+    private boolean harmless(Building b, int x, int y) {
+        if (Math.abs(b.tileX() - x) + Math.abs(b.tileY() - y) != 1) return true;
+        int towards = rotation(x - b.tileX(), y - b.tileY());
+        if (b.block instanceof Conveyor) return b.rotation != towards;
+        if (b.block instanceof Junction) {
+            // перекрёсток пропускает насквозь: опасен, если с другой стороны в него входит лента
+            Building far = world.build(2 * b.tileX() - x, 2 * b.tileY() - y);
+            return far == null || !(far.block instanceof Conveyor) || far.rotation != towards;
+        }
+        return false;
+    }
+
+    /** Направление ленты на клетке: из своего плана или уже стоящей; -1, если ленты нет. */
+    private int beltAt(Unit unit, int x, int y, IntIntMap planned) {
+        int own = planned == null ? -1 : planned.get(Point2.pack(x, y), -1);
+        if (own != -1) return own;
+        Building b = world.build(x, y);
+        return b != null && b.team == unit.team && b.block instanceof Conveyor ? b.rotation : -1;
+    }
+
+    /**
+     * Можно ли пересечь ленту на клетке (x, y), двигаясь в сторону d: нужен прямой участок поперёк пути,
+     * иначе перекрёсток разорвал бы чужой поворот или слияние.
+     */
+    boolean crossable(Unit unit, int x, int y, Point2 d, IntIntMap planned) {
+        if (!allowed(Blocks.junction)) return false;
+        int rot = beltAt(unit, x, y, planned);
+        if (rot == -1 || (d.x != 0) != (rot % 2 == 1)) return false;
+        Point2 along = Geometry.d4[rot];
+        int ahead = beltAt(unit, x + along.x, y + along.y, planned);
+        return beltAt(unit, x - along.x, y - along.y, planned) == rot && ahead != -1 && ahead != (rot + 2) % 4
+                && free(unit, Blocks.junction, x, y);
+    }
+
+    /**
+     * Ленты от клетки pos назад по дереву поиска, с перекрёстками там, где путь перепрыгнул чужую линию.
+     * Порядок: от источника к приёмнику.
+     */
+    Seq<BuildPlan> trace(IntIntMap parent, IntIntMap jumps, int pos, int next, Block belt) {
+        Seq<BuildPlan> out = new Seq<>();
+        for (int at = pos; at != -1; at = parent.get(at, -1)) {
+            int ax = Point2.x(at), ay = Point2.y(at);
+            out.add(new BuildPlan(ax, ay, rotation(Point2.x(next) - ax, Point2.y(next) - ay), belt));
+            next = at;
+            int junction = jumps.get(at, -1);
+            if (junction != -1) {
+                out.add(new BuildPlan(Point2.x(junction), Point2.y(junction), 0, Blocks.junction));
+                next = junction;
+            }
+        }
+        out.reverse();
+        return out;
+    }
+
     /** Уже стоящий потребитель, к которому как раз ведётся труба. */
     Building feeding;
 
@@ -107,7 +164,8 @@ public class Builder {
             for (int dy = low; dy <= high; dy++) {
                 if ((dx == low || dx == high) && (dy == low || dy == high)) continue;
                 Building b = world.build(x + dx, y + dy);
-                if (b != null && b != feeding && !(b.block instanceof mindustry.world.blocks.storage.CoreBlock)) return false;
+                if (b != null && b != feeding && !(b.block instanceof mindustry.world.blocks.storage.CoreBlock)
+                        && !(block instanceof Conveyor && harmless(b, x, y))) return false;
             }
         }
         return true;
@@ -366,24 +424,26 @@ public class Builder {
         int origin = Point2.pack(start.x, start.y);
         parent.put(origin, -1);
         queue.addLast(origin);
+        IntIntMap jumps = new IntIntMap();
         while (queue.size > 0 && parent.size < 4000) {
             int pos = queue.removeFirst();
             int x = Point2.x(pos), y = Point2.y(pos);
             for (Point2 d : Geometry.d4) {
                 if (world.build(x + d.x, y + d.y) == core) {
-                    Seq<BuildPlan> result = new Seq<>();
-                    int next = Point2.pack(x + d.x, y + d.y);
-                    for (int at = pos; at != -1; at = parent.get(at, -1)) {
-                        int ax = Point2.x(at), ay = Point2.y(at);
-                        result.add(new BuildPlan(ax, ay, rotation(Point2.x(next) - ax, Point2.y(next) - ay), Blocks.conveyor));
-                        next = at;
-                    }
-                    result.reverse();
-                    return result;
+                    // первый элемент должен быть концом магистрали
+                    return trace(parent, jumps, pos, Point2.pack(x + d.x, y + d.y), Blocks.conveyor);
                 }
-                int to = Point2.pack(x + d.x, y + d.y);
-                if (!parent.containsKey(to) && !blocked.contains(to) && passable(unit, core, x + d.x, y + d.y)) {
+                int nx = x + d.x, ny = y + d.y;
+                int junction = -1;
+                if (crossable(unit, nx, ny, d, null) && !blocked.contains(Point2.pack(nx, ny))) {
+                    junction = Point2.pack(nx, ny);
+                    nx += d.x;
+                    ny += d.y;
+                }
+                int to = Point2.pack(nx, ny);
+                if (!parent.containsKey(to) && !blocked.contains(to) && passable(unit, core, nx, ny)) {
                     parent.put(to, pos);
+                    if (junction != -1) jumps.put(to, junction);
                     queue.addLast(to);
                 }
             }
@@ -467,26 +527,26 @@ public class Builder {
                 queue.addLast(Point2.pack(x, y));
             }
         }
+        IntIntMap jumps = new IntIntMap();
+        IntSet inside = new IntSet();
+        for (int dx = 0; dx < 2; dx++) for (int dy = 0; dy < 2; dy++) inside.add(Point2.pack(drill.x + dx, drill.y + dy));
         while (queue.size > 0) {
             int pos = queue.removeFirst();
             int x = Point2.x(pos), y = Point2.y(pos);
             for (Point2 d : Geometry.d4) {
-                if (world.build(x + d.x, y + d.y) == core) {
-                    Seq<BuildPlan> result = new Seq<>();
-                    int next = Point2.pack(x + d.x, y + d.y);
-                    for (int at = pos; at != -1; at = parent.get(at, -1)) {
-                        int ax = Point2.x(at), ay = Point2.y(at);
-                        result.add(new BuildPlan(ax, ay, rotation(Point2.x(next) - ax, Point2.y(next) - ay), Blocks.conveyor));
-                        next = at;
-                    }
-                    result.reverse();
-                    return result;
+                if (world.build(x + d.x, y + d.y) == core) return trace(parent, jumps, pos, Point2.pack(x + d.x, y + d.y), Blocks.conveyor);
+                int nx = x + d.x, ny = y + d.y;
+                int junction = -1;
+                if (crossable(unit, nx, ny, d, null)) {
+                    junction = Point2.pack(nx, ny);
+                    nx += d.x;
+                    ny += d.y;
                 }
-                int nx = x + d.x, ny = y + d.y, to = Point2.pack(nx, ny);
-                boolean insideDrill = nx >= drill.x && nx <= drill.x + 1 && ny >= drill.y && ny <= drill.y + 1;
-                if (!insideDrill && !parent.containsKey(to) && depth.get(pos, 0) < MAX_PATH && passable(unit, core, nx, ny)) {
+                int to = Point2.pack(nx, ny);
+                if (!inside.contains(to) && !parent.containsKey(to) && depth.get(pos, 0) < MAX_PATH && passable(unit, core, nx, ny)) {
                     parent.put(to, pos);
                     depth.put(to, depth.get(pos, 0) + 1);
+                    if (junction != -1) jumps.put(to, junction);
                     queue.addLast(to);
                 }
             }

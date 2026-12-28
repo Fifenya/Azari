@@ -72,6 +72,8 @@ public class Factory {
     /** Клетка машины -> её номер: чужая лента рядом с машиной не идёт, иначе машина сыплет не туда. */
     private IntIntMap machines;
     private int machineCount;
+    /** Направления уже запланированных конвейеров. */
+    private IntIntMap planned;
     /** Брать ли сырьё из ядра разгрузчиками. */
     private boolean unload = true;
 
@@ -87,6 +89,7 @@ public class Factory {
         belts = new IntSet();
         machines = new IntIntMap();
         machineCount = 0;
+        planned = new IntIntMap();
     }
 
     private Result finish(Result result) {
@@ -504,28 +507,41 @@ public class Factory {
                 }
             }
         }
+        IntIntMap jumps = new IntIntMap();
         while (queue.size > 0 && parent.size < 3000) {
             int pos = queue.removeFirst();
             int x = Point2.x(pos), y = Point2.y(pos);
             // первая же клетка у цели — конец пути: мимо приёмника лента не идёт
             for (Point2 d : Geometry.d4) {
                 if (goal.contains(Point2.pack(x + d.x, y + d.y))) {
-                    Seq<BuildPlan> out = new Seq<>();
-                    int next = Point2.pack(x + d.x, y + d.y);
-                    for (int at = pos; at != -1; at = parent.get(at, -1)) {
-                        int ax = Point2.x(at), ay = Point2.y(at);
-                        out.add(new BuildPlan(ax, ay, Builder.rotation(Point2.x(next) - ax, Point2.y(next) - ay), belt));
+                    Seq<BuildPlan> out = builder.trace(parent, jumps, pos, Point2.pack(x + d.x, y + d.y), belt);
+                    for (BuildPlan p : out) {
+                        int at = Point2.pack(p.x, p.y);
+                        // перекрёсток встаёт на место запланированного конвейера
+                        if (p.block == Blocks.junction) {
+                            plans.remove(o -> o.x == p.x && o.y == p.y);
+                            planned.remove(at, 0);
+                        } else if (belt == Blocks.conveyor) {
+                            planned.put(at, p.rotation);
+                        }
                         used.add(at);
                         belts.add(at);
-                        next = at;
                     }
                     return out;
                 }
             }
             for (Point2 d : Geometry.d4) {
-                int to = Point2.pack(x + d.x, y + d.y);
-                if (!parent.containsKey(to) && open(belt, x + d.x, y + d.y, allowed)) {
+                int nx = x + d.x, ny = y + d.y;
+                int junction = -1;
+                if (belt == Blocks.conveyor && builder.crossable(unit, nx, ny, d, planned)) {
+                    junction = Point2.pack(nx, ny);
+                    nx += d.x;
+                    ny += d.y;
+                }
+                int to = Point2.pack(nx, ny);
+                if (!parent.containsKey(to) && open(belt, nx, ny, allowed)) {
                     parent.put(to, pos);
+                    if (junction != -1) jumps.put(to, junction);
                     queue.addLast(to);
                 }
             }
